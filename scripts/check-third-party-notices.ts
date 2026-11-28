@@ -116,13 +116,9 @@ async function checkLicense(
 const ffmpeg = notices.slice(
 	notices.indexOf('\nFFmpeg (bundled in the Mediabunny audio extensions)\n')
 );
-if (
-	!ffmpeg
-		.split('\n')
-		.includes(
-			'https://github.com/FFmpeg/FFmpeg/tree/60a2818f76dcd1fee3155b1791304af104a0fc1b'
-		)
-) {
+const ffmpegSource =
+	'https://github.com/FFmpeg/FFmpeg/tree/60a2818f76dcd1fee3155b1791304af104a0fc1b';
+if (!ffmpeg.split('\n').some((line) => line === ffmpegSource)) {
 	failures.push('FFmpeg source URL is missing from the notice file');
 }
 for (const packageName of ['@mediabunny/aac-encoder', '@mediabunny/ac3']) {
