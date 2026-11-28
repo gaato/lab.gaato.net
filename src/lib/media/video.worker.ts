@@ -1,4 +1,3 @@
-import { MediaError } from './mp4-demux';
 import {
 	cancelTranscode,
 	createCancellationToken,
@@ -9,7 +8,6 @@ import {
 } from './transcode';
 import {
 	validateVideoWorkerRequest,
-	type VideoWorkerErrorCode,
 	type VideoWorkerRequest,
 	type VideoWorkerResponse
 } from './video-worker';
@@ -29,12 +27,12 @@ function errorResponse(
 	requestId: string | number,
 	error: unknown
 ): VideoWorkerResponse {
-	if (error instanceof MediaError || error instanceof TranscodeError) {
+	if (error instanceof TranscodeError) {
 		return {
 			type: 'error',
 			requestId,
 			error: {
-				code: error.code as VideoWorkerErrorCode,
+				code: error.code,
 				message: error.message,
 				detail: error.detail
 			}
@@ -87,7 +85,6 @@ workerScope.addEventListener('message', (event) => {
 				trimStartUs: request.trimStartUs,
 				trimEndUs: request.trimEndUs,
 				keepAudio: request.keepAudio,
-				aacEncodeSupported: request.aacEncodeSupported,
 				cancellation: token,
 				onProgress: (phase, fraction) =>
 					workerScope.postMessage({

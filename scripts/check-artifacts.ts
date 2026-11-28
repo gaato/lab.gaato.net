@@ -203,7 +203,7 @@ if (files.includes('_headers')) {
 		"form-action 'self'",
 		"frame-ancestors 'none'",
 		"object-src 'none'",
-		"script-src 'self' https://static.cloudflareinsights.com",
+		"script-src 'self' https://static.cloudflareinsights.com 'wasm-unsafe-eval'",
 		"script-src-attr 'none'",
 		"style-src-attr 'unsafe-hashes' 'sha256-S8qMpvofolR8Mpjy4kQvEm7m1q8clzU4dfDH0AmvZjo='",
 		"worker-src 'self'",

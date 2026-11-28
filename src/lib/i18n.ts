@@ -140,7 +140,7 @@ const ja = {
 		'Discord非公式のツールです。Discord Inc.とは関係ありません。',
 	'discordVideo.fileLabel': '動画ファイル',
 	'discordVideo.dropHint':
-		'ドラッグ＆ドロップや貼り付けでも選択できます。MP4またはMOVに対応しています。',
+		'ドラッグ＆ドロップや貼り付けでも選択できます。MP4、MOV、WebM、MKV、MPEG-TSなどに対応しています。',
 	'discordVideo.inspecting': '動画を確認しています…',
 	'discordVideo.inspected': '{name}を読み込みました。',
 	'discordVideo.sourceInfo':
@@ -173,24 +173,21 @@ const ja = {
 	'discordVideo.compress': '動画を圧縮',
 	'discordVideo.cancel': 'キャンセル',
 	'discordVideo.phaseInspect': '動画を確認中',
-	'discordVideo.phaseAudio': '音声を処理中',
-	'discordVideo.phaseDecode': '映像を読み込み中',
 	'discordVideo.phaseEncode': '映像を圧縮中',
 	'discordVideo.phaseMux': 'MP4を仕上げ中',
 	'discordVideo.progress': '{phase}… {percent}%',
 	'discordVideo.done': '圧縮が完了しました（{size} / 目標 {target}）',
 	'discordVideo.exceeded':
 		'3回調整しましたが目標サイズを超えました。最も小さい結果（{size}）を表示しています。',
+	'discordVideo.audioDropped':
+		'音声（{codec}）に対応していないため、圧縮した動画には音声がありません。',
 	'discordVideo.preview': '圧縮した動画のプレビュー',
 	'discordVideo.download': 'MP4をダウンロード',
 	'discordVideo.share': '動画を共有',
 	'discordVideo.shareFailed': '動画を共有できませんでした。',
 	'discordVideo.unsupported':
 		'このブラウザーでは動画圧縮を利用できません。最新版のChromium系ブラウザーをお試しください。',
-	'discordVideo.containerUnsupported':
-		'この動画形式には対応していません。MP4またはMOVを選んでください。',
-	'discordVideo.fragmentedUnsupported':
-		'分割MP4には対応していません。通常のMP4またはMOVを選んでください。',
+	'discordVideo.containerUnsupported': 'この動画形式には対応していません。',
 	'discordVideo.codecUnsupported':
 		'この動画のコーデック（{codec}）には対応していません。',
 	'discordVideo.decodeUnsupported':
@@ -198,7 +195,7 @@ const ja = {
 	'discordVideo.encodeUnsupported':
 		'このブラウザーでは{codec}への圧縮に対応していません。',
 	'discordVideo.invalidFile':
-		'動画を読み込めませんでした。別のMP4またはMOVをお試しください。',
+		'動画を読み込めませんでした。別の動画ファイルをお試しください。',
 	'discordVideo.cancelled': '圧縮をキャンセルしました。',
 	'holodori.title': 'ホロドリ | lab.gaato.net',
 	'holodori.description': 'ホロドリのツール一覧。',
@@ -534,7 +531,7 @@ const en: Catalog = {
 		'This is an unofficial tool and is not affiliated with Discord Inc.',
 	'discordVideo.fileLabel': 'Video file',
 	'discordVideo.dropHint':
-		'You can also drag and drop or paste a video. MP4 and MOV are supported.',
+		'You can also drag and drop or paste a video. Supported formats include MP4, MOV, WebM, MKV, and MPEG-TS.',
 	'discordVideo.inspecting': 'Inspecting video…',
 	'discordVideo.inspected': 'Loaded {name}.',
 	'discordVideo.sourceInfo':
@@ -569,29 +566,25 @@ const en: Catalog = {
 	'discordVideo.compress': 'Compress video',
 	'discordVideo.cancel': 'Cancel',
 	'discordVideo.phaseInspect': 'Inspecting video',
-	'discordVideo.phaseAudio': 'Processing audio',
-	'discordVideo.phaseDecode': 'Reading video',
 	'discordVideo.phaseEncode': 'Compressing video',
 	'discordVideo.phaseMux': 'Finishing MP4',
 	'discordVideo.progress': '{phase}… {percent}%',
 	'discordVideo.done': 'Compression finished ({size} / {target} target)',
 	'discordVideo.exceeded':
 		'The result was still over target after three attempts. Showing the smallest result ({size}).',
+	'discordVideo.audioDropped': 'Unsupported audio ({codec}) was omitted.',
 	'discordVideo.preview': 'Compressed video preview',
 	'discordVideo.download': 'Download MP4',
 	'discordVideo.share': 'Share video',
 	'discordVideo.shareFailed': 'The video could not be shared.',
 	'discordVideo.unsupported':
 		'Video compression is unavailable in this browser. Try a current Chromium-based browser.',
-	'discordVideo.containerUnsupported':
-		'This container is unsupported. Choose an MP4 or MOV file.',
-	'discordVideo.fragmentedUnsupported':
-		'Fragmented MP4 is unsupported. Choose a regular MP4 or MOV file.',
+	'discordVideo.containerUnsupported': 'This video format is unsupported.',
 	'discordVideo.codecUnsupported': 'The video codec ({codec}) is unsupported.',
 	'discordVideo.decodeUnsupported': 'This browser cannot decode {codec}.',
 	'discordVideo.encodeUnsupported': 'This browser cannot encode {codec}.',
 	'discordVideo.invalidFile':
-		'The video could not be read. Try another MP4 or MOV file.',
+		'The video could not be read. Try another video file.',
 	'discordVideo.cancelled': 'Compression cancelled.',
 	'holodori.title': 'hololive Dreams | lab.gaato.net',
 	'holodori.description': 'Tools for hololive Dreams.',

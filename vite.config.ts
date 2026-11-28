@@ -10,6 +10,7 @@ export default defineConfig({
 			adapter: adapter()
 		})
 	],
+	worker: { format: 'es' },
 	test: {
 		expect: { requireAssertions: true },
 		environment: 'node',

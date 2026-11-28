@@ -5,10 +5,13 @@ type PackageNotice = {
 	name: string;
 	packageName: string;
 	licenseFile: string;
+	license?: string;
 	source: string;
 };
 
 const noticeFile = resolve('static/THIRD_PARTY_NOTICES.txt');
+const sectionSeparator =
+	'\n===============================================================================\n';
 const packages: PackageNotice[] = [
 	{
 		name: 'Svelte',
@@ -33,6 +36,25 @@ const packages: PackageNotice[] = [
 		packageName: 'daisyui',
 		licenseFile: 'LICENSE',
 		source: 'https://github.com/saadeghi/daisyui'
+	},
+	...[
+		'mediabunny',
+		'@mediabunny/aac-encoder',
+		'@mediabunny/ac3',
+		'@mediabunny/prores'
+	].map((packageName) => ({
+		name: packageName,
+		packageName,
+		licenseFile: 'LICENSE',
+		license: 'MPL-2.0',
+		source: 'https://github.com/Vanilagy/mediabunny'
+	})),
+	{
+		name: 'TurboRes',
+		packageName: 'turbores',
+		licenseFile: 'LICENSE',
+		license: 'MPL-2.0',
+		source: 'https://github.com/Vanilagy/turbores'
 	}
 ];
 
@@ -51,9 +73,10 @@ for (const dependency of packages) {
 	const manifest = JSON.parse(
 		await readFile(resolve(packageDirectory, 'package.json'), 'utf8')
 	) as { license?: string };
-	if (manifest.license !== 'MIT') {
+	const expectedLicense = dependency.license ?? 'MIT';
+	if (manifest.license !== expectedLicense) {
 		failures.push(
-			`${dependency.packageName} declares ${JSON.stringify(manifest.license)}, expected MIT`
+			`${dependency.packageName} declares ${JSON.stringify(manifest.license)}, expected ${expectedLicense}`
 		);
 	}
 
@@ -66,19 +89,43 @@ for (const dependency of packages) {
 		);
 		continue;
 	}
-	const sectionEnd = notices.indexOf('\n===============', sectionStart + 1);
+	const sectionEnd = notices.indexOf(sectionSeparator, sectionStart + 1);
 	const section = notices.slice(
 		sectionStart,
 		sectionEnd === -1 ? undefined : sectionEnd
 	);
+	await checkLicense(dependency.packageName, dependency.licenseFile, section);
+}
+
+async function checkLicense(
+	packageName: string,
+	licenseFile: string,
+	section: string
+) {
 	const upstreamLicense = await readFile(
-		resolve(packageDirectory, dependency.licenseFile),
+		resolve('node_modules', packageName, licenseFile),
 		'utf8'
 	);
 	if (!normalizeLicense(section).includes(normalizeLicense(upstreamLicense))) {
 		failures.push(
-			`${dependency.name} license text differs from the installed package`
+			`${packageName} is missing the installed ${licenseFile} text`
 		);
+	}
+}
+
+const ffmpeg = notices.slice(
+	notices.indexOf('\nFFmpeg (bundled in the Mediabunny audio extensions)\n')
+);
+if (
+	!ffmpeg.includes(
+		'https://github.com/FFmpeg/FFmpeg/tree/60a2818f76dcd1fee3155b1791304af104a0fc1b'
+	)
+) {
+	failures.push('FFmpeg source URL is missing from the notice file');
+}
+for (const packageName of ['@mediabunny/aac-encoder', '@mediabunny/ac3']) {
+	for (const filename of ['LICENSE.md', 'COPYING.LGPLv2.1']) {
+		await checkLicense(packageName, `licenses/ffmpeg/${filename}`, ffmpeg);
 	}
 }
 

@@ -14,4 +14,4 @@ The Event Pt calculator refers to an external public measurement table. That tab
 
 ## Third-party software
 
-The deployed site includes third-party software under the MIT License. See [THIRD_PARTY_NOTICES.txt](static/THIRD_PARTY_NOTICES.txt).
+The deployed site includes third-party software under the MIT, MPL-2.0, and LGPL-2.1-or-later licenses. See [THIRD_PARTY_NOTICES.txt](static/THIRD_PARTY_NOTICES.txt).

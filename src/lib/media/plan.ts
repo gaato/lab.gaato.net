@@ -1,4 +1,4 @@
-export type AudioMode = 'none' | 'copy' | 'encode-aac' | 'encode-opus';
+export type AudioMode = 'none' | 'copy' | 'encode-aac';
 
 export interface PlanInput {
 	durationUs: number;
@@ -12,7 +12,6 @@ export interface PlanInput {
 	audioSourceBitrate?: number;
 	audioCodec?: string;
 	keepAudio: boolean;
-	aacEncodeSupported: boolean;
 }
 
 export interface EncodePlan {
@@ -83,9 +82,7 @@ export function planEncode(input: PlanInput): EncodePlan {
 			  (input.audioCodec?.startsWith('mp4a.40.') ||
 					input.audioCodec === 'opus')
 			? 'copy'
-			: input.aacEncodeSupported
-				? 'encode-aac'
-				: 'encode-opus';
+			: 'encode-aac';
 	const videoBitrate = Math.max(
 		MIN_VIDEO_BITRATE,
 		Math.floor(totalBitrate - audioBitrate)

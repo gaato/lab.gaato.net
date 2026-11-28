@@ -63,7 +63,7 @@ const directives = [
 	"media-src 'self' blob:",
 	"object-src 'none'",
 	[
-		"script-src 'self' https://static.cloudflareinsights.com",
+		"script-src 'self' https://static.cloudflareinsights.com 'wasm-unsafe-eval'",
 		...[...scriptHashes].sort()
 	].join(' '),
 	"script-src-attr 'none'",

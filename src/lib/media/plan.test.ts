@@ -12,8 +12,7 @@ const base = {
 	audioPresent: true,
 	audioSourceBitrate: 64_000,
 	audioCodec: 'mp4a.40.2',
-	keepAudio: true,
-	aacEncodeSupported: true
+	keepAudio: true
 };
 
 describe('encode planning', () => {
@@ -65,7 +64,7 @@ describe('encode planning', () => {
 		expect(plan.tooSmall).toBe(false);
 	});
 
-	it('drops frame rate and falls back to Opus under a small budget', () => {
+	it('drops frame rate and encodes AAC under a small budget', () => {
 		const plan = planEncode({
 			...base,
 			durationUs: 2_000_000,
@@ -73,14 +72,13 @@ describe('encode planning', () => {
 			height: 240,
 			fps: 30,
 			targetBytes: 0.03 * 1024 * 1024,
-			audioSourceBitrate: 64_000,
-			aacEncodeSupported: false
+			audioSourceBitrate: 64_000
 		});
 		expect(plan).toMatchObject({
 			width: 320,
 			height: 240,
 			fps: 15,
-			audioMode: 'encode-opus',
+			audioMode: 'encode-aac',
 			audioBitrate: 32_000
 		});
 		expect(plan.videoBitrate).toBeGreaterThanOrEqual(32_000);

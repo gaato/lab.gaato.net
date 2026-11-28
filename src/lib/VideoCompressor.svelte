@@ -23,13 +23,13 @@
 	let dragging = $state(false);
 	let browserSupported = $state(false);
 	let featureChecked = $state(false);
-	let aacEncodeSupported = $state(false);
 	let canShareFiles = $state(false);
 	let progress = $state<{ phase: VideoWorkerPhase; fraction: number } | null>(
 		null
 	);
 	let resultUrl = $state<string | null>(null);
 	let resultBytes = $state(0);
+	let droppedAudioCodec = $state<string | null>(null);
 	let exceededTarget = $state(false);
 	let statusKey = $state<MessageKey | null>(null);
 	let errorKey = $state<MessageKey | null>(null);
@@ -76,8 +76,7 @@
 			audioPresent: Boolean(sourceInfo.audio),
 			audioSourceBitrate: sourceInfo.audio?.bitrate,
 			audioCodec: sourceInfo.audio?.codec,
-			keepAudio,
-			aacEncodeSupported
+			keepAudio
 		});
 	});
 	const downloadName = $derived(makeDownloadName(sourceFile?.name ?? ''));
@@ -131,20 +130,6 @@
 				avc: { format: 'avc' }
 			} as VideoEncoderConfig);
 			browserSupported = Boolean(h264.supported);
-			if (typeof AudioEncoder !== 'undefined') {
-				try {
-					const aac = await AudioEncoder.isConfigSupported({
-						codec: 'mp4a.40.2',
-						sampleRate: 48000,
-						numberOfChannels: 2,
-						bitrate: 128_000,
-						aac: { format: 'aac' }
-					} as AudioEncoderConfig);
-					aacEncodeSupported = Boolean(aac.supported);
-				} catch {
-					aacEncodeSupported = false;
-				}
-			}
 			try {
 				canShareFiles =
 					typeof navigator.canShare === 'function' &&
@@ -165,7 +150,8 @@
 
 	function isVideoFile(file: File): boolean {
 		return (
-			file.type.startsWith('video/') || /\.(?:mp4|mov|m4v)$/iu.test(file.name)
+			file.type.startsWith('video/') ||
+			/\.(?:mp4|m4v|mov|mkv|webm|ts|m2ts|mts|ogv|3gp)$/iu.test(file.name)
 		);
 	}
 
@@ -219,6 +205,7 @@
 			resultPlan = message.plan;
 			exceededTarget = message.exceededTarget;
 			resultBytes = message.mp4.byteLength;
+			droppedAudioCodec = message.audioDropped ? message.audioCodec : null;
 			resultBlob = new Blob([message.mp4.slice().buffer], {
 				type: 'video/mp4'
 			});
@@ -253,8 +240,6 @@
 		switch (code) {
 			case 'container_unsupported':
 				return 'discordVideo.containerUnsupported';
-			case 'fragmented_unsupported':
-				return 'discordVideo.fragmentedUnsupported';
 			case 'codec_unsupported':
 				return 'discordVideo.codecUnsupported';
 			case 'decode_unsupported':
@@ -290,8 +275,7 @@
 			targetBytes,
 			trimStartUs: Math.round(trimStart * 1_000_000),
 			trimEndUs: normalizedEndUs,
-			keepAudio,
-			aacEncodeSupported
+			keepAudio
 		});
 	}
 
@@ -305,6 +289,7 @@
 		resultUrl = null;
 		resultBlob = null;
 		resultBytes = 0;
+		droppedAudioCodec = null;
 		exceededTarget = false;
 		resultPlan = null;
 	}
@@ -341,8 +326,6 @@
 	function phaseLabel(phase: VideoWorkerPhase): string {
 		const keys: Record<VideoWorkerPhase, MessageKey> = {
 			inspect: 'discordVideo.phaseInspect',
-			audio: 'discordVideo.phaseAudio',
-			decode: 'discordVideo.phaseDecode',
 			encode: 'discordVideo.phaseEncode',
 			mux: 'discordVideo.phaseMux'
 		};
@@ -384,7 +367,7 @@
 			class="file-input file-input-bordered w-full"
 			type="file"
 			name="video"
-			accept="video/mp4,video/quicktime,.mp4,.mov,.m4v"
+			accept="video/*,.mp4,.m4v,.mov,.mkv,.webm,.ts,.m2ts,.mts,.ogv,.3gp"
 			onchange={handleFileInput}
 		/>
 		<p class="text-base-content/65 mt-2 text-sm" id="discord-video-file-hint">
@@ -702,6 +685,13 @@
 						}
 					)}
 				</p>
+				{#if droppedAudioCodec}
+					<p class="text-warning">
+						{translate($locale, 'discordVideo.audioDropped', {
+							codec: droppedAudioCodec
+						})}
+					</p>
+				{/if}
 				<!-- The preview is user-provided media transformed locally, so this tool has no captions file to attach. -->
 				<!-- svelte-ignore a11y_media_has_caption -->
 				<video

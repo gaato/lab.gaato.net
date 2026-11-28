@@ -1,21 +1,35 @@
-import { copyAudioData } from './audio';
 import {
-	blobSource,
-	demuxMp4,
-	MediaError,
-	type DemuxedAudioTrack,
-	type DemuxedTrack,
-	type DemuxedVideoTrack
-} from './mp4-demux';
-import { muxMp4, type EncodedSample, type MuxAudioTrack } from './mp4-mux';
+	ALL_FORMATS,
+	BlobSource,
+	BufferTarget,
+	canEncodeAudio,
+	Conversion,
+	ConversionCanceledError,
+	Input,
+	MPEG_TS,
+	Mp4OutputFormat,
+	Output,
+	UnsupportedInputFormatError,
+	type ConversionAudioOptions,
+	type InputTrack
+} from 'mediabunny';
+
+// Package exports hide the prebuilt classic workers. Vite emits these as raw assets.
+import aacWorkerUrl from '../../../node_modules/@mediabunny/aac-encoder/dist/bundles/mediabunny-aac-encoder.worker.js?url&no-inline';
+import ac3WorkerUrl from '../../../node_modules/@mediabunny/ac3/dist/bundles/mediabunny-ac3.worker.js?url&no-inline';
+import mediabunnyWorkerUrl from '../../../node_modules/mediabunny/dist/bundles/mediabunny.worker.js?url&no-inline';
+import turboresWorkerUrl from '../../../node_modules/turbores/dist/turbores.worker.js?url&no-inline';
 import { nextAttemptBitrate, planEncode, type EncodePlan } from './plan';
-import { selectFrameIndices, trimEndUs } from './timing';
-import type { VideoSourceInfo, VideoWorkerPhase } from './video-worker';
+import { trimEndUs } from './timing';
+import type {
+	VideoSourceInfo,
+	VideoWorkerErrorCode,
+	VideoWorkerPhase
+} from './video-worker';
 
 export class TranscodeError extends Error {
 	constructor(
-		readonly code:
-			'decode_unsupported' | 'encode_unsupported' | 'cancelled' | 'internal',
+		readonly code: VideoWorkerErrorCode,
 		message: string,
 		readonly detail?: string
 	) {
@@ -26,7 +40,7 @@ export class TranscodeError extends Error {
 
 export interface CancellationToken {
 	cancelled: boolean;
-	codecs: Set<{ close(): void }>;
+	conversion?: Conversion;
 }
 
 export interface TranscodeOptions {
@@ -34,33 +48,28 @@ export interface TranscodeOptions {
 	trimStartUs: number;
 	trimEndUs: number;
 	keepAudio: boolean;
-	aacEncodeSupported: boolean;
 	onProgress?: (phase: VideoWorkerPhase, fraction: number) => void;
 	onPlan?: (plan: EncodePlan) => void;
 	cancellation?: CancellationToken;
 }
 
-export interface TranscodeResult {
+export type TranscodeResult = {
 	mp4: Uint8Array;
 	plan: EncodePlan;
 	attempts: number;
 	exceededTarget: boolean;
-}
+} & ({ audioDropped: true; audioCodec: string } | { audioDropped?: false });
 
 export function createCancellationToken(): CancellationToken {
-	return { cancelled: false, codecs: new Set() };
+	return { cancelled: false };
 }
 
 export function cancelTranscode(token: CancellationToken): void {
+	if (token.cancelled) return;
 	token.cancelled = true;
-	for (const codec of token.codecs) {
-		try {
-			codec.close();
-		} catch {
-			// A codec can already be closed or unconfigured.
-		}
-	}
-	token.codecs.clear();
+	void token.conversion?.cancel().catch(() => {
+		// Cancellation still takes precedence if output cleanup fails.
+	});
 }
 
 function throwIfCancelled(token: CancellationToken): void {
@@ -68,464 +77,121 @@ function throwIfCancelled(token: CancellationToken): void {
 		throw new TranscodeError('cancelled', 'video compression was cancelled');
 }
 
-function descriptionBytes(
-	value: AllowSharedBufferSource | undefined
-): Uint8Array | undefined {
-	if (!value) return undefined;
-	if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer)
-		return new Uint8Array(value).slice();
-	return new Uint8Array(
-		value.buffer,
-		value.byteOffset,
-		value.byteLength
-	).slice();
+function setWorkerUrl(name: string, url: string): void {
+	(globalThis as Record<symbol, unknown>)[Symbol.for(`${name}:workerUrl`)] =
+		url;
 }
 
-function fpsEstimate(track: DemuxedVideoTrack): number {
-	const positive = track.samples.filter((sample) => sample.durationUs > 0);
-	if (!positive.length) return 30;
-	const total = positive.reduce((sum, sample) => sum + sample.durationUs, 0);
-	return Math.min(240, (positive.length * 1_000_000) / total);
+function openInput(file: Blob): Input {
+	setWorkerUrl('mediabunny', mediabunnyWorkerUrl);
+	return new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
 }
 
-function bitrateEstimate(track: DemuxedTrack): number {
-	const duration =
-		track.samples.reduce(
-			(end, sample) => Math.max(end, sample.ptsUs + sample.durationUs),
-			1
-		) / 1_000_000;
-	return Math.round(
-		(track.samples.reduce((sum, sample) => sum + sample.size, 0) * 8) / duration
+async function codecName(track: InputTrack): Promise<string> {
+	return (
+		(await track.getCodecParameterString()) ??
+		(await track.getCodec()) ??
+		String((await track.getInternalCodecId()) ?? 'unknown')
 	);
 }
 
-export async function inspectVideo(file: Blob): Promise<VideoSourceInfo> {
-	const demuxed = await demuxMp4(blobSource(file));
-	const video = demuxed.tracks.find(
-		(track): track is DemuxedVideoTrack => track.kind === 'video'
-	);
+async function readSource(input: Input) {
+	const format = await input.getFormat().catch((error: unknown) => {
+		if (error instanceof UnsupportedInputFormatError)
+			throw new TranscodeError('container_unsupported', error.message);
+		throw error;
+	});
+	const [video, audio] = await Promise.all([
+		input.getPrimaryVideoTrack(),
+		input.getPrimaryAudioTrack()
+	]);
 	if (!video)
-		throw new MediaError(
+		throw new TranscodeError(
 			'codec_unsupported',
 			'the file has no video track',
 			'none'
 		);
-	const audio = demuxed.tracks.find(
-		(track): track is DemuxedAudioTrack => track.kind === 'audio'
-	);
-	return {
-		durationUs: demuxed.durationUs,
+
+	// Transport stream timestamps can start at an arbitrary broadcast clock time.
+	const [end, timeOrigin, videoInfo, audioInfo] = await Promise.all([
+		input.computeDuration(),
+		format === MPEG_TS ? input.getFirstTimestamp() : 0,
+		Promise.all([
+			codecName(video),
+			video.getSquarePixelWidth(),
+			video.getSquarePixelHeight(),
+			video.getRotation(),
+			video.computePacketStats()
+		]),
+		audio &&
+			Promise.all([
+				codecName(audio),
+				audio.getNumberOfChannels(),
+				audio.getSampleRate(),
+				audio.computePacketStats()
+			])
+	]);
+	const [codec, width, height, rotation, stats] = videoInfo;
+	const info: VideoSourceInfo = {
+		durationUs: Math.round((end - timeOrigin) * 1_000_000),
 		video: {
-			codec: video.codec,
-			width: video.width,
-			height: video.height,
-			rotation: video.rotation,
-			fps: fpsEstimate(video),
-			bitrate: bitrateEstimate(video)
-		},
-		...(audio
-			? {
-					audio: {
-						codec: audio.codec,
-						channelCount: audio.channelCount,
-						sampleRate: audio.sampleRate,
-						bitrate: bitrateEstimate(audio)
-					}
-				}
-			: {})
+			codec,
+			width,
+			height,
+			rotation,
+			fps: stats.averagePacketRate,
+			bitrate: stats.averageBitrate
+		}
 	};
-}
-
-function avcLevel(width: number, height: number, fps: number): string {
-	const macroblocks = Math.ceil(width / 16) * Math.ceil(height / 16);
-	const perSecond = macroblocks * fps;
-	if (macroblocks <= 3600 && perSecond <= 108_000) return '1F';
-	if (macroblocks <= 8192 && perSecond <= 245_760) return '28';
-	if (macroblocks <= 8704 && perSecond <= 522_240) return '2A';
-	if (macroblocks <= 36_864 && perSecond <= 983_040) return '33';
-	return '34';
-}
-
-async function waitForQueue(
-	_codec: EventTarget,
-	queueSize: () => number,
-	token: CancellationToken,
-	maximum = 8
-): Promise<void> {
-	while (queueSize() > maximum) {
-		throwIfCancelled(token);
-		// Polling also wakes after close(), whereas a codec is not required to emit
-		// another dequeue event once cancellation closes it.
-		await new Promise<void>((resolve) => setTimeout(resolve, 5));
-	}
-}
-
-async function encodeVideo(
-	demuxed: Awaited<ReturnType<typeof demuxMp4>>,
-	track: DemuxedVideoTrack,
-	plan: EncodePlan,
-	bitrate: number,
-	startUs: number,
-	endUs: number,
-	token: CancellationToken,
-	onProgress?: (phase: VideoWorkerPhase, fraction: number) => void
-): Promise<{ samples: EncodedSample[]; description: Uint8Array }> {
-	throwIfCancelled(token);
-	const decoderConfig: VideoDecoderConfig = {
-		codec: track.codec,
-		codedWidth: track.width,
-		codedHeight: track.height,
-		...(track.description ? { description: track.description } : {})
-	};
-	let decoderSupport: VideoDecoderSupport;
-	try {
-		decoderSupport = await VideoDecoder.isConfigSupported(decoderConfig);
-	} catch {
-		throw new TranscodeError(
-			'decode_unsupported',
-			`Video decoding is unavailable for ${track.codec}`,
-			track.codec
-		);
-	}
-	if (!decoderSupport.supported)
-		throw new TranscodeError(
-			'decode_unsupported',
-			`Video decoding is unavailable for ${track.codec}`,
-			track.codec
-		);
-
-	const codec = `avc1.6400${avcLevel(plan.width, plan.height, plan.fps)}`;
-	const encoderConfig = {
-		codec,
-		width: plan.width,
-		height: plan.height,
-		bitrate,
-		framerate: plan.fps,
-		bitrateMode: 'variable',
-		latencyMode: 'quality',
-		avc: { format: 'avc' }
-	} as VideoEncoderConfig;
-	let encoderSupport: VideoEncoderSupport;
-	try {
-		encoderSupport = await VideoEncoder.isConfigSupported(encoderConfig);
-	} catch {
-		throw new TranscodeError(
-			'encode_unsupported',
-			`H.264 encoding is unavailable for ${codec}`,
-			codec
-		);
-	}
-	if (!encoderSupport.supported)
-		throw new TranscodeError(
-			'encode_unsupported',
-			`H.264 encoding is unavailable for ${codec}`,
-			codec
-		);
-
-	const samples: EncodedSample[] = [];
-	let description: Uint8Array | undefined;
-	let callbackError: Error | undefined;
-	const selectedIndices = selectFrameIndices(
-		track.samples.map((sample) => sample.ptsUs),
-		startUs,
-		endUs,
-		fpsEstimate(track),
-		plan.fps
-	);
-	const selectedTimestamps = new Set(
-		selectedIndices.map((index) => track.samples[index].ptsUs)
-	);
-	let nextKeyframe = 0;
-	let outputCount = 0;
-	const interval = 1_000_000 / plan.fps;
-	const canvas = new OffscreenCanvas(plan.width, plan.height);
-	const context = canvas.getContext('2d', { alpha: false });
-	if (!context)
-		throw new TranscodeError('internal', 'OffscreenCanvas 2D is unavailable');
-
-	const encoder = new VideoEncoder({
-		output(chunk, metadata) {
-			try {
-				const data = new Uint8Array(chunk.byteLength);
-				chunk.copyTo(data);
-				samples.push({
-					data,
-					timestampUs: chunk.timestamp,
-					durationUs: chunk.duration ?? Math.round(interval),
-					keyframe: chunk.type === 'key'
-				});
-				description ??= descriptionBytes(metadata?.decoderConfig?.description);
-				outputCount += 1;
-				onProgress?.(
-					'encode',
-					Math.min(0.99, outputCount / Math.max(1, selectedIndices.length))
-				);
-			} catch (error) {
-				callbackError =
-					error instanceof Error ? error : new Error(String(error));
-			}
-		},
-		error(error) {
-			callbackError = error;
-		}
-	});
-	token.codecs.add(encoder);
-	encoder.configure(encoderConfig);
-
-	const decoder = new VideoDecoder({
-		output(frame) {
-			try {
-				throwIfCancelled(token);
-				const timestamp = frame.timestamp;
-				if (!selectedTimestamps.has(timestamp)) return;
-				const rebased = Math.max(0, timestamp - startUs);
-				context.drawImage(frame, 0, 0, plan.width, plan.height);
-				const resized = new VideoFrame(canvas, {
-					timestamp: rebased,
-					duration: Math.max(1, Math.min(interval, endUs - timestamp))
-				});
-				const keyFrame = rebased >= nextKeyframe;
-				encoder.encode(resized, { keyFrame });
-				resized.close();
-				if (keyFrame) nextKeyframe = rebased + 2_000_000;
-			} catch (error) {
-				callbackError =
-					error instanceof Error ? error : new Error(String(error));
-			} finally {
-				frame.close();
-			}
-		},
-		error(error) {
-			callbackError = error;
-		}
-	});
-	token.codecs.add(decoder);
-	decoder.configure(decoderConfig);
-
-	let firstIndex = 0;
-	for (let index = 0; index < track.samples.length; index += 1) {
-		const sample = track.samples[index];
-		if (sample.keyframe && sample.ptsUs <= startUs) firstIndex = index;
-		if (sample.ptsUs > startUs) break;
-	}
-	const selected = track.samples
-		.map((sample, index) => ({ sample, index }))
-		.slice(firstIndex)
-		.filter(({ sample }) => sample.dtsUs < endUs + 2_000_000);
-	try {
-		for (let position = 0; position < selected.length; position += 1) {
-			throwIfCancelled(token);
-			if (callbackError) throw callbackError;
-			const { sample, index } = selected[position];
-			const data = await demuxed.readSample(track, index);
-			decoder.decode(
-				new EncodedVideoChunk({
-					type: sample.keyframe ? 'key' : 'delta',
-					timestamp: sample.ptsUs,
-					duration: sample.durationUs,
-					data
-				})
-			);
-			onProgress?.('decode', (position + 1) / selected.length);
-			await waitForQueue(decoder, () => decoder.decodeQueueSize, token);
-			await waitForQueue(encoder, () => encoder.encodeQueueSize, token);
-		}
-		await decoder.flush();
-		if (callbackError) throw callbackError;
-		await encoder.flush();
-		if (callbackError) throw callbackError;
-	} catch (error) {
-		if (token.cancelled)
-			throw new TranscodeError('cancelled', 'video compression was cancelled');
-		throw error;
-	} finally {
-		token.codecs.delete(decoder);
-		token.codecs.delete(encoder);
-		try {
-			decoder.close();
-		} catch {
-			// Cancellation may already have closed it.
-		}
-		try {
-			encoder.close();
-		} catch {
-			// Cancellation may already have closed it.
-		}
-	}
-	if (!description)
-		throw new TranscodeError(
-			'internal',
-			'H.264 encoder returned no decoder configuration'
-		);
-	return { samples, description };
-}
-
-async function prepareAudio(
-	demuxed: Awaited<ReturnType<typeof demuxMp4>>,
-	track: DemuxedAudioTrack | undefined,
-	plan: EncodePlan,
-	startUs: number,
-	endUs: number,
-	token: CancellationToken,
-	onProgress?: (phase: VideoWorkerPhase, fraction: number) => void
-): Promise<MuxAudioTrack | undefined> {
-	if (!track || plan.audioMode === 'none') return undefined;
-	const selected = track.samples
-		.map((sample, index) => ({ sample, index }))
-		.filter(
-			({ sample }) =>
-				sample.ptsUs + sample.durationUs > startUs && sample.ptsUs < endUs
-		);
-	if (plan.audioMode === 'copy') {
-		const samples: EncodedSample[] = [];
-		for (let position = 0; position < selected.length; position += 1) {
-			throwIfCancelled(token);
-			const { sample, index } = selected[position];
-			samples.push({
-				data: await demuxed.readSample(track, index),
-				timestampUs: Math.max(0, sample.ptsUs - startUs),
-				durationUs: Math.min(
-					sample.durationUs,
-					endUs - Math.max(startUs, sample.ptsUs)
-				),
-				keyframe: true
-			});
-			onProgress?.('audio', (position + 1) / selected.length);
-		}
-		return {
-			sampleEntry: track.sampleEntry,
-			description: track.description,
-			channelCount: track.channelCount,
-			sampleRate: track.sampleRate,
-			samples
+	if (audioInfo) {
+		const [codec, channelCount, sampleRate, stats] = audioInfo;
+		info.audio = {
+			codec,
+			channelCount,
+			sampleRate,
+			bitrate: stats.averageBitrate
 		};
 	}
+	return { info, video, audio, timeOrigin, end };
+}
 
-	const outputRate = track.sampleRate;
-	const outputChannels = Math.min(2, track.channelCount);
-	const encoderConfig = {
-		codec: plan.audioMode === 'encode-opus' ? 'opus' : 'mp4a.40.2',
-		sampleRate: outputRate,
-		numberOfChannels: outputChannels,
-		bitrate: plan.audioBitrate,
-		bitrateMode: 'variable',
-		...(plan.audioMode === 'encode-aac' ? { aac: { format: 'aac' } } : {})
-	} as AudioEncoderConfig;
-	const support = await AudioEncoder.isConfigSupported(encoderConfig);
-	if (!support.supported)
-		throw new TranscodeError(
-			'encode_unsupported',
-			`Audio encoding is unavailable for ${encoderConfig.codec}`,
-			encoderConfig.codec
-		);
-	const samples: EncodedSample[] = [];
-	let description: Uint8Array | undefined;
-	// Opus has a 48 kHz decode clock even when the encoder accepts 44.1 kHz PCM.
-	let encodedRate = plan.audioMode === 'encode-opus' ? 48000 : outputRate;
-	let callbackError: Error | undefined;
-	const encoder = new AudioEncoder({
-		output(chunk, metadata) {
-			const data = new Uint8Array(chunk.byteLength);
-			chunk.copyTo(data);
-			samples.push({
-				data,
-				timestampUs: chunk.timestamp,
-				durationUs: chunk.duration ?? 0,
-				keyframe: true
-			});
-			description ??= descriptionBytes(metadata?.decoderConfig?.description);
-			encodedRate = metadata?.decoderConfig?.sampleRate ?? encodedRate;
-		},
-		error(error) {
-			callbackError = error;
-		}
-	});
-	token.codecs.add(encoder);
-	encoder.configure(encoderConfig);
-	const decoderConfig: AudioDecoderConfig = {
-		codec: track.codec,
-		sampleRate: track.sampleRate,
-		numberOfChannels: track.channelCount,
-		...(track.description ? { description: track.description } : {})
-	};
-	const decoderSupport = await AudioDecoder.isConfigSupported(decoderConfig);
-	if (!decoderSupport.supported)
-		throw new TranscodeError(
-			'decode_unsupported',
-			`Audio decoding is unavailable for ${track.codec}`,
-			track.codec
-		);
-	const decoder = new AudioDecoder({
-		output(frame) {
-			try {
-				if (frame.timestamp >= endUs) return;
-				const converted = copyAudioData(
-					frame,
-					Math.max(0, frame.timestamp - startUs)
-				);
-				try {
-					encoder.encode(converted);
-				} finally {
-					converted.close();
-				}
-			} catch (error) {
-				callbackError =
-					error instanceof Error ? error : new Error(String(error));
-			} finally {
-				frame.close();
-			}
-		},
-		error(error) {
-			callbackError = error;
-		}
-	});
-	token.codecs.add(decoder);
-	decoder.configure(decoderConfig);
+export async function inspectVideo(file: Blob): Promise<VideoSourceInfo> {
+	const input = openInput(file);
 	try {
-		for (let position = 0; position < selected.length; position += 1) {
-			throwIfCancelled(token);
-			if (callbackError) throw callbackError;
-			const { sample, index } = selected[position];
-			decoder.decode(
-				new EncodedAudioChunk({
-					type: 'key',
-					timestamp: sample.ptsUs,
-					duration: sample.durationUs,
-					data: await demuxed.readSample(track, index)
-				})
-			);
-			onProgress?.('audio', (position + 1) / selected.length);
-			await waitForQueue(decoder, () => decoder.decodeQueueSize, token);
-			await waitForQueue(encoder, () => encoder.encodeQueueSize, token);
-		}
-		await decoder.flush();
-		if (callbackError) throw callbackError;
-		await encoder.flush();
-		if (callbackError) throw callbackError;
-	} catch (error) {
-		if (token.cancelled)
-			throw new TranscodeError('cancelled', 'video compression was cancelled');
-		throw error;
+		return (await readSource(input)).info;
 	} finally {
-		token.codecs.delete(decoder);
-		token.codecs.delete(encoder);
-		try {
-			decoder.close();
-		} catch {
-			/* cancelled */
-		}
-		try {
-			encoder.close();
-		} catch {
-			/* cancelled */
-		}
+		input.dispose();
 	}
+}
+
+async function audioOptions(
+	plan: EncodePlan,
+	source: Awaited<ReturnType<typeof readSource>>
+): Promise<ConversionAudioOptions> {
+	if (plan.audioMode === 'none') return { discard: true };
+	if (plan.audioMode === 'copy') return {};
+
+	const track = source.audio!;
+	const codec = await track.getCodec();
+	if ((codec === 'ac3' || codec === 'eac3') && !(await track.canDecode())) {
+		setWorkerUrl('@mediabunny/ac3', ac3WorkerUrl);
+		const { registerAc3Decoder } = await import('@mediabunny/ac3');
+		registerAc3Decoder();
+	}
+
+	if (
+		(await track.canDecode()) &&
+		!(await canEncodeAudio('aac', { bitrate: plan.audioBitrate }))
+	) {
+		setWorkerUrl('@mediabunny/aac-encoder', aacWorkerUrl);
+		const { registerAacEncoder } = await import('@mediabunny/aac-encoder');
+		registerAacEncoder();
+	}
+
 	return {
-		sampleEntry: plan.audioMode === 'encode-opus' ? 'Opus' : 'mp4a',
-		description,
-		channelCount: outputChannels,
-		sampleRate: encodedRate,
-		samples
+		codec: 'aac',
+		bitrate: plan.audioBitrate,
+		numberOfChannels: Math.min(2, source.info.audio!.channelCount)
 	};
 }
 
@@ -535,93 +201,126 @@ export async function transcodeVideo(
 ): Promise<TranscodeResult> {
 	const token = options.cancellation ?? createCancellationToken();
 	throwIfCancelled(token);
-	const demuxed = await demuxMp4(blobSource(file));
-	const video = demuxed.tracks.find(
-		(track): track is DemuxedVideoTrack => track.kind === 'video'
-	);
-	if (!video)
-		throw new MediaError(
-			'codec_unsupported',
-			'the file has no video track',
-			'none'
-		);
-	const audio = demuxed.tracks.find(
-		(track): track is DemuxedAudioTrack => track.kind === 'audio'
-	);
-	const startUs = Math.max(0, options.trimStartUs);
-	const endUs = trimEndUs(options.trimEndUs / 1_000_000, demuxed.durationUs);
-	if (endUs <= startUs)
-		throw new TranscodeError('internal', 'trim range is empty');
-	const plan = planEncode({
-		durationUs: endUs - startUs,
-		width: video.width,
-		height: video.height,
-		fps: fpsEstimate(video),
-		videoSourceBitrate: bitrateEstimate(video),
-		rotation: video.rotation,
-		targetBytes: options.targetBytes,
-		audioPresent: Boolean(audio),
-		audioSourceBitrate: audio ? bitrateEstimate(audio) : undefined,
-		audioCodec: audio?.codec,
-		keepAudio: options.keepAudio,
-		aacEncodeSupported: options.aacEncodeSupported
-	});
-	options.onPlan?.(plan);
-	const muxAudio = await prepareAudio(
-		demuxed,
-		audio,
-		plan,
-		startUs,
-		endUs,
-		token,
-		options.onProgress
-	);
-	let bitrate = plan.videoBitrate;
-	let smallest: Uint8Array | undefined;
-	let smallestBitrate = bitrate;
-	let attempts = 0;
-	for (; attempts < 3; attempts += 1) {
+	const input = openInput(file);
+	try {
+		options.onProgress?.('inspect', 0);
+		const source = await readSource(input);
 		throwIfCancelled(token);
-		const encoded = await encodeVideo(
-			demuxed,
-			video,
-			plan,
-			bitrate,
-			startUs,
-			endUs,
-			token,
-			options.onProgress
-		);
-		options.onProgress?.('mux', 0.5);
-		const result = muxMp4({
-			video: {
-				sampleEntry: 'avc1',
-				description: encoded.description,
-				width: plan.width,
-				height: plan.height,
-				rotation: video.rotation,
-				samples: encoded.samples
-			},
-			audio: muxAudio
+		const { info, video, timeOrigin, end } = source;
+		const startUs = Math.max(0, options.trimStartUs);
+		const endUs = trimEndUs(options.trimEndUs / 1_000_000, info.durationUs);
+		if (endUs <= startUs)
+			throw new TranscodeError('internal', 'trim range is empty');
+
+		const plan = planEncode({
+			...info.video,
+			durationUs: endUs - startUs,
+			videoSourceBitrate: info.video.bitrate,
+			targetBytes: options.targetBytes,
+			audioPresent: Boolean(info.audio),
+			audioSourceBitrate: info.audio?.bitrate,
+			audioCodec: info.audio?.codec,
+			keepAudio: options.keepAudio
 		});
-		options.onProgress?.('mux', 1);
-		if (!smallest || result.length < smallest.length) {
-			smallest = result;
-			smallestBitrate = bitrate;
+		options.onPlan?.(plan);
+		if ((await video.getCodec()) === 'prores' && !(await video.canDecode())) {
+			setWorkerUrl('turbores', turboresWorkerUrl);
+			const { registerProresDecoder } = await import('@mediabunny/prores');
+			registerProresDecoder();
 		}
-		if (result.length <= options.targetBytes)
-			return {
-				mp4: result,
-				plan: { ...plan, videoBitrate: bitrate },
-				attempts: attempts + 1,
-				exceededTarget: false
+		const audio = await audioOptions(plan, source);
+		const rotated = info.video.rotation === 90 || info.video.rotation === 270;
+
+		let bitrate = plan.videoBitrate;
+		let smallest: TranscodeResult | undefined;
+		for (let attempt = 1; attempt <= 3; attempt++) {
+			throwIfCancelled(token);
+			options.onProgress?.('encode', 0);
+			const target = new BufferTarget();
+			const conversion = await Conversion.init({
+				input,
+				output: new Output({
+					format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
+					target
+				}),
+				tracks: 'primary',
+				trim: {
+					start: timeOrigin + startUs / 1_000_000,
+					end: endUs === info.durationUs ? end : timeOrigin + endUs / 1_000_000
+				},
+				video: {
+					codec: 'avc',
+					width: rotated ? plan.height : plan.width,
+					height: rotated ? plan.width : plan.height,
+					fit: 'fill',
+					bitrate,
+					keyFrameInterval: 2,
+					forceTranscode: true,
+					...(plan.fps < info.video.fps * 0.99 ? { frameRate: plan.fps } : {})
+				},
+				audio,
+				copy: { boundaryPolicy: 'shrink' },
+				tags: {},
+				showWarnings: false
+			});
+			token.conversion = conversion;
+			if (token.cancelled) {
+				await conversion.cancel();
+				throwIfCancelled(token);
+			}
+			const discardedVideo = conversion.discardedTracks.find(({ track }) =>
+				track.isVideoTrack()
+			);
+			if (discardedVideo)
+				throw new TranscodeError(
+					'decode_unsupported',
+					`video track discarded: ${discardedVideo.reason}`,
+					info.video.codec
+				);
+			const discardedAudio = conversion.discardedTracks.find(
+				({ track, reason }) =>
+					track.isAudioTrack() && reason !== 'discarded_by_user'
+			);
+
+			conversion.onProgress = (fraction) =>
+				options.onProgress?.(fraction < 1 ? 'encode' : 'mux', fraction);
+			await conversion.execute();
+			token.conversion = undefined;
+			throwIfCancelled(token);
+			if (!target.buffer)
+				throw new TranscodeError(
+					'internal',
+					'MP4 conversion produced no output'
+				);
+
+			const mp4 = new Uint8Array(target.buffer);
+			const result: TranscodeResult = {
+				mp4,
+				plan: discardedAudio
+					? {
+							...plan,
+							videoBitrate: bitrate,
+							audioMode: 'none',
+							audioBitrate: 0
+						}
+					: { ...plan, videoBitrate: bitrate },
+				attempts: attempt,
+				exceededTarget: mp4.length > options.targetBytes,
+				...(discardedAudio
+					? { audioDropped: true, audioCodec: info.audio!.codec }
+					: { audioDropped: false })
 			};
-		bitrate = nextAttemptBitrate(bitrate, result.length, options.targetBytes);
+			if (!result.exceededTarget) return result;
+			if (!smallest || mp4.length < smallest.mp4.length) smallest = result;
+			bitrate = nextAttemptBitrate(bitrate, mp4.length, options.targetBytes);
+		}
+		return { ...smallest!, attempts: 3 };
+	} catch (error) {
+		if (error instanceof ConversionCanceledError) token.cancelled = true;
+		throwIfCancelled(token);
+		throw error;
+	} finally {
+		token.conversion = undefined;
+		input.dispose();
 	}
-	return {
-		mp4: smallest!,
-		plan: { ...plan, videoBitrate: smallestBitrate },
-		attempts,
-		exceededTarget: true
-	};
 }

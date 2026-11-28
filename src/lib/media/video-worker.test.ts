@@ -26,9 +26,11 @@ describe('video worker protocol', () => {
 		});
 	});
 
-	it('rejects invalid encode ranges', () => {
-		// Node does not expose File in every supported version, so malformed range
-		// validation is covered through a temporary compatible constructor.
+	it.each([
+		{ trimEndUs: 5, ok: false },
+		{ trimEndUs: 15, ok: true }
+	])('validates encode requests ending at $trimEndUs', ({ trimEndUs, ok }) => {
+		// Node does not expose File in every supported version.
 		const previous = globalThis.File;
 		class TestFile {}
 		Object.defineProperty(globalThis, 'File', {
@@ -43,14 +45,12 @@ describe('video worker protocol', () => {
 					file: new TestFile(),
 					targetBytes: 10,
 					trimStartUs: 10,
-					trimEndUs: 5,
-					keepAudio: true,
-					aacEncodeSupported: false
+					trimEndUs,
+					keepAudio: true
 				})
-			).toMatchObject({
-				ok: false,
-				response: { error: { code: 'invalid_request' } }
-			});
+			).toMatchObject(
+				ok ? { ok } : { ok, response: { error: { code: 'invalid_request' } } }
+			);
 		} finally {
 			Object.defineProperty(globalThis, 'File', {
 				value: previous,

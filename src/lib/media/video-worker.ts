@@ -1,7 +1,7 @@
 import type { EncodePlan } from './plan';
+import type { TranscodeResult } from './transcode';
 
-export type VideoWorkerPhase =
-	'inspect' | 'audio' | 'decode' | 'encode' | 'mux';
+export type VideoWorkerPhase = 'inspect' | 'encode' | 'mux';
 
 export interface VideoSourceInfo {
 	durationUs: number;
@@ -9,6 +9,7 @@ export interface VideoSourceInfo {
 		codec: string;
 		width: number;
 		height: number;
+		/** Clockwise rotation in degrees. */
 		rotation: 0 | 90 | 180 | 270;
 		fps: number;
 		bitrate: number;
@@ -31,14 +32,12 @@ export type VideoWorkerRequest =
 			trimStartUs: number;
 			trimEndUs: number;
 			keepAudio: boolean;
-			aacEncodeSupported: boolean;
 	  }
 	| { type: 'cancel'; requestId: string | number };
 
 export type VideoWorkerErrorCode =
 	| 'invalid_request'
 	| 'container_unsupported'
-	| 'fragmented_unsupported'
 	| 'codec_unsupported'
 	| 'decode_unsupported'
 	| 'encode_unsupported'
@@ -58,14 +57,7 @@ export type VideoWorkerResponse =
 			requestId: string | number;
 			plan: EncodePlan;
 	  }
-	| {
-			type: 'result';
-			requestId: string | number;
-			mp4: Uint8Array;
-			plan: EncodePlan;
-			attempts: number;
-			exceededTarget: boolean;
-	  }
+	| ({ type: 'result'; requestId: string | number } & TranscodeResult)
 	| {
 			type: 'error';
 			requestId: string | number;
@@ -116,9 +108,7 @@ export function validateVideoWorkerRequest(
 		typeof value.trimEndUs !== 'number' ||
 		value.trimEndUs <= value.trimStartUs ||
 		!('keepAudio' in value) ||
-		typeof value.keepAudio !== 'boolean' ||
-		!('aacEncodeSupported' in value) ||
-		typeof value.aacEncodeSupported !== 'boolean'
+		typeof value.keepAudio !== 'boolean'
 	)
 		return invalid(requestId);
 	return { ok: true, request: value as VideoWorkerRequest };

@@ -1,9 +1,9 @@
 # Media fixtures
 
 These small, original test files exercise progressive MP4, QuickTime metadata,
-B-frame composition offsets, AAC, HEVC rotation, and fragmented-MP4 rejection.
+B-frame composition offsets, AAC, HEVC rotation, and fragmented MP4.
 `vfr-jitter.mp4` is a silent 320×240 H.264 clip with alternating +4 ms
-presentation jitter at about 30 fps and a 2.499989 s duration. It exercises exact
+presentation jitter at about 30 fps and a 2.495989 s duration (last presentation timestamp plus its packet duration). It exercises exact
 trim defaults and variable frame timing.
 
 ```sh
