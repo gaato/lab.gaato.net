@@ -13,3 +13,13 @@ ffmpeg -display_rotation 90 -i h.mov -f lavfi -i sine=frequency=660:sample_rate=
 ffmpeg -f lavfi -i testsrc2=size=320x240:rate=30:duration=1 -c:v libx264 -pix_fmt yuv420p -b:v 100k -an -movflags +frag_keyframe+empty_moov fragmented.mp4
 ffmpeg -f lavfi -i "testsrc2=size=320x240:rate=30:duration=2.5" -vf "settb=1/90000,setpts=(N/30+0.004*eq(mod(N\,2)\,1))/TB" -fps_mode passthrough -enc_time_base 1/90000 -video_track_timescale 90000 -c:v libx264 -pix_fmt yuv420p -b:v 150k -an -t 2.507 vfr-jitter.mp4
 ```
+
+The libav fallback fixtures cover QuickTime Animation with alpha, Ut Video
+with PCM in AVI, MPEG-TS with a nonzero clock origin, and H.264 with ALAC.
+
+```sh
+ffmpeg -f lavfi -i "testsrc2=size=96x64:rate=10:duration=1,format=argb,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,48),255,64)'" -c:v qtrle qtrle-argb.mov
+ffmpeg -f lavfi -i testsrc2=size=96x64:rate=10:duration=1 -f lavfi -i sine=d=1:r=22050 -c:v utvideo -c:a pcm_s16le utvideo-pcm.avi
+ffmpeg -f lavfi -i testsrc2=size=96x64:rate=25:duration=1 -f lavfi -i sine=d=1:r=48000 -c:v mpeg2video -b:v 200k -c:a mp2 -b:a 64k mpeg2-mp2.ts
+ffmpeg -f lavfi -i testsrc2=size=96x64:rate=10:duration=1 -f lavfi -i sine=d=1:r=44100 -c:v libx264 -b:v 100k -c:a alac h264-alac.mov
+```

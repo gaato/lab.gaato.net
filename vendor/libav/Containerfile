@@ -1,0 +1,48 @@
+# Builds the libav.js variant behind the Discord video compressor's fallback
+# path: demuxers and software decoders for inputs Mediabunny cannot read.
+# Run `bun run build:libav`; it writes static/vendor/libav/.
+#
+# Every input is pinned by digest or SHA-256, and RUN steps get no network
+# (`podman build --network=none`), so the build only sees these sources. The
+# FFmpeg and zlib hashes were taken from tarballs whose release signatures
+# verified (FFmpeg FCF986EA15E6E293A5644F10B4322F04D67658D8, zlib
+# 5ED46A6721D365587791E2AA783FCD8E58BCAFBA).
+#
+# Changing fragments.json changes what the files contain without changing
+# their names, so also bump VARIANT; the names are what caches key on.
+
+FROM docker.io/emscripten/emsdk:6.0.5@sha256:4bb156c1d8909681f7fcc5bd6b0939c7043d3c70cfc5badcd49daba5c4ea3a54 AS build
+
+ARG LIBAVJS=6.11.9.0.2
+ARG VARIANT=lab1
+
+ADD --checksum=sha256:1220feda93ab8e04ea853c2ba1a76dee92242708377b1cf9167115afb183ec5c \
+	https://github.com/Yahweasel/libav.js/archive/refs/tags/v${LIBAVJS}.tar.gz /tmp/libav.js.tar.gz
+ADD --checksum=sha256:8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e \
+	https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz /src/build/ffmpeg-9.0.2.tar.xz
+ADD --checksum=sha256:bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16 \
+	https://www.zlib.net/fossils/zlib-1.3.2.tar.gz /src/build/zlib-1.3.2.tar.gz
+# libav.js's Makefile requires this even for the non-threaded build.
+ADD --checksum=sha256:0fe933d7742de3b3213608e0fb087a1ae0d060604d5835f7c9cdfcee0fc8cbcb \
+	https://github.com/Yahweasel/emfiberthreads/archive/refs/tags/v1.3.tar.gz /src/build/emfiberthreads-1.3.tar.gz
+COPY fragments.json /tmp/fragments.json
+
+WORKDIR /src
+# The minifier would be fetched from npm, so the frontend ships unminified.
+RUN tar xzf /tmp/libav.js.tar.gz --strip-components=1 \
+	&& cd configs && node mkconfig.js "$VARIANT" "$(cat /tmp/fragments.json)" && cd .. \
+	&& make -j"$(nproc)" -o node_modules/.bin/terser MINIFIER=cat \
+		"dist/libav-$LIBAVJS-$VARIANT.mjs" "dist/libav-$LIBAVJS-$VARIANT.wasm.mjs"
+
+# Keep the build LGPL-only and free of the decoders left to WebCodecs for
+# patent reasons; README.md (License) explains both.
+RUN config=build/ffmpeg-9.0.2/build-base-$VARIANT \
+	&& grep -qx '#define CONFIG_GPL 0' "$config/config.h" \
+	&& grep -qx '#define CONFIG_VERSION3 0' "$config/config.h" \
+	&& grep -qx '#define CONFIG_NONFREE 0' "$config/config.h" \
+	&& ! grep -E '^#define CONFIG_(H264|HEVC|VC1|WMV3|RV30|RV40|SVQ3|WMAPRO)_DECODER 1' "$config/config_components.h" \
+	&& ! grep -E '^#define CONFIG_[A-Z0-9_]+_ENCODER 1' "$config/config_components.h" \
+	&& cd dist && sha256sum "libav-$LIBAVJS-$VARIANT".* > SHA256SUMS
+
+FROM scratch
+COPY --from=build /src/dist/libav-*.mjs /src/dist/libav-*.wasm /src/dist/SHA256SUMS /

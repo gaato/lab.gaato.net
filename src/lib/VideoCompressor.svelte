@@ -5,6 +5,7 @@
 	import { planEncode, type EncodePlan } from '#lib/media/plan.ts';
 	import { trimEndUs as normalizeTrimEndUs } from '#lib/media/timing.ts';
 	import type {
+		VideoBackground,
 		VideoSourceInfo,
 		VideoWorkerErrorCode,
 		VideoWorkerPhase,
@@ -18,6 +19,7 @@
 	let trimStart = $state(0);
 	let trimEnd = $state(0);
 	let keepAudio = $state(true);
+	let background = $state<VideoBackground>('black');
 	let inspecting = $state(false);
 	let compressing = $state(false);
 	let dragging = $state(false);
@@ -115,7 +117,6 @@
 		try {
 			if (
 				typeof VideoEncoder === 'undefined' ||
-				typeof VideoDecoder === 'undefined' ||
 				typeof OffscreenCanvas === 'undefined'
 			) {
 				browserSupported = false;
@@ -148,10 +149,49 @@
 		}
 	}
 
+	function requestedEngine() {
+		return new URLSearchParams(window.location.search).get('engine') === 'libav'
+			? 'libav'
+			: undefined;
+	}
+
+	const codecLabels = new Map([
+		['rle', 'QuickTime Animation'],
+		['qtrle', 'QuickTime Animation'],
+		['utvideo', 'Ut Video'],
+		['mpeg2video', 'MPEG-2'],
+		['prores', 'ProRes'],
+		['apco', 'ProRes'],
+		['apcs', 'ProRes'],
+		['apcn', 'ProRes'],
+		['apch', 'ProRes'],
+		['ap4h', 'ProRes'],
+		['ap4x', 'ProRes'],
+		['h264', 'H.264'],
+		['avc1', 'H.264'],
+		['avc3', 'H.264'],
+		['hevc', 'HEVC'],
+		['hvc1', 'HEVC'],
+		['hev1', 'HEVC'],
+		['vp9', 'VP9'],
+		['vp09', 'VP9'],
+		['av1', 'AV1'],
+		['av01', 'AV1'],
+		['alac', 'ALAC'],
+		['mp2', 'MP2'],
+		['aac', 'AAC']
+	]);
+
+	function friendlyCodec(codec: string): string {
+		return codecLabels.get(codec.trim().split('.', 1)[0]) ?? codec;
+	}
+
 	function isVideoFile(file: File): boolean {
 		return (
 			file.type.startsWith('video/') ||
-			/\.(?:mp4|m4v|mov|mkv|webm|ts|m2ts|mts|ogv|3gp)$/iu.test(file.name)
+			/\.(?:mp4|m4v|mov|mkv|webm|ts|m2ts|mts|ogv|3gp|avi|flv|wmv|asf|mpg|mpeg|vob|dv|gif)$/iu.test(
+				file.name
+			)
 		);
 	}
 
@@ -176,7 +216,14 @@
 		statusKey = 'discordVideo.inspecting';
 		const requestId = ++requestSequence;
 		activeRequestId = requestId;
-		worker?.postMessage({ type: 'inspect', requestId, file });
+		progress = null;
+		worker?.postMessage({
+			type: 'inspect',
+			requestId,
+			file,
+			keepAudio,
+			engine: requestedEngine()
+		});
 	}
 
 	function handleWorkerMessage(event: MessageEvent<VideoWorkerResponse>): void {
@@ -275,7 +322,9 @@
 			targetBytes,
 			trimStartUs: Math.round(trimStart * 1_000_000),
 			trimEndUs: normalizedEndUs,
-			keepAudio
+			keepAudio,
+			background,
+			engine: requestedEngine()
 		});
 	}
 
@@ -325,6 +374,7 @@
 
 	function phaseLabel(phase: VideoWorkerPhase): string {
 		const keys: Record<VideoWorkerPhase, MessageKey> = {
+			loading: 'discordVideo.phaseLoading',
 			inspect: 'discordVideo.phaseInspect',
 			encode: 'discordVideo.phaseEncode',
 			mux: 'discordVideo.phaseMux'
@@ -367,7 +417,7 @@
 			class="file-input file-input-bordered w-full"
 			type="file"
 			name="video"
-			accept="video/*,.mp4,.m4v,.mov,.mkv,.webm,.ts,.m2ts,.mts,.ogv,.3gp"
+			accept="video/*,.mp4,.m4v,.mov,.mkv,.webm,.ts,.m2ts,.mts,.ogv,.3gp,.avi,.flv,.wmv,.asf,.mpg,.mpeg,.vob,.dv,.gif"
 			onchange={handleFileInput}
 		/>
 		<p class="text-base-content/65 mt-2 text-sm" id="discord-video-file-hint">
@@ -377,7 +427,9 @@
 
 	{#if inspecting}
 		<p class="text-base-content/70">
-			{translate($locale, 'discordVideo.inspecting')}
+			{progress?.phase === 'loading'
+				? phaseLabel('loading')
+				: translate($locale, 'discordVideo.inspecting')}
 		</p>
 	{/if}
 
@@ -397,13 +449,13 @@
 						duration: formatDecimal(sourceInfo.durationUs / 1_000_000, 3),
 						width: rotated ? sourceInfo.video.height : sourceInfo.video.width,
 						height: rotated ? sourceInfo.video.width : sourceInfo.video.height,
-						codec: sourceInfo.video.codec
+						codec: friendlyCodec(sourceInfo.video.codec)
 					})}
 				</p>
 				<p class="text-base-content/70 text-sm">
 					{sourceInfo.audio
 						? translate($locale, 'discordVideo.audioInfo', {
-								codec: sourceInfo.audio.codec,
+								codec: friendlyCodec(sourceInfo.audio.codec),
 								channels: sourceInfo.audio.channelCount,
 								rate: sourceInfo.audio.sampleRate
 							})
@@ -547,6 +599,27 @@
 					</label>
 				{/if}
 
+				{#if sourceInfo.video.hasAlpha}
+					<div class="flex flex-col gap-1">
+						<label for="discord-video-background">
+							{translate($locale, 'discordVideo.background')}
+						</label>
+						<select
+							id="discord-video-background"
+							name="background"
+							class="select select-sm"
+							bind:value={background}
+						>
+							<option value="black">
+								{translate($locale, 'discordVideo.backgroundBlack')}
+							</option>
+							<option value="white">
+								{translate($locale, 'discordVideo.backgroundWhite')}
+							</option>
+						</select>
+					</div>
+				{/if}
+
 				{#if alreadyFits}
 					<div
 						class="alert alert-info"
@@ -626,14 +699,18 @@
 					<div>
 						<progress
 							class="progress progress-primary w-full"
-							value={progress.fraction}
+							value={progress.phase === 'loading'
+								? undefined
+								: progress.fraction}
 							max="1"
 						></progress>
 						<p class="text-base-content/70 mt-1 text-sm">
-							{translate($locale, 'discordVideo.progress', {
-								phase: phaseLabel(progress.phase),
-								percent: Math.round(progress.fraction * 100)
-							})}
+							{progress.phase === 'loading'
+								? phaseLabel('loading')
+								: translate($locale, 'discordVideo.progress', {
+										phase: phaseLabel(progress.phase),
+										percent: Math.round(progress.fraction * 100)
+									})}
 						</p>
 					</div>
 				{/if}
@@ -654,13 +731,15 @@
 		aria-atomic="true"
 		data-testid="discord-video-status"
 	>
-		{statusKey
-			? translate($locale, statusKey, {
-					name: sourceFile?.name ?? '',
-					size: formatBytes(resultBytes),
-					target: formatBytes(targetBytes)
-				})
-			: ''}
+		{progress?.phase === 'loading'
+			? phaseLabel('loading')
+			: statusKey
+				? translate($locale, statusKey, {
+						name: sourceFile?.name ?? '',
+						size: formatBytes(resultBytes),
+						target: formatBytes(targetBytes)
+					})
+				: ''}
 	</div>
 
 	{#if resultUrl}

@@ -106,7 +106,7 @@ async function routeAssetSize(
 	let bytes = 0;
 
 	async function include(relative: string): Promise<void> {
-		if (visited.has(relative)) return;
+		if (visited.has(relative) || relative.startsWith('vendor/libav/')) return;
 		visited.add(relative);
 		let source: Buffer;
 		try {
@@ -163,9 +163,44 @@ for (const required of [
 	if (!files.includes(required)) fail(`Missing required output: ${required}`);
 }
 
-for (const file of files) {
+const libavDirectory = 'vendor/libav';
+const libavManifest = `${libavDirectory}/SHA256SUMS`;
+const manifest = await readFile(resolve('static', libavManifest), 'utf8');
+if (
+	!files.includes(libavManifest) ||
+	(await readOutput(libavManifest)) !== manifest
+)
+	fail(`Missing or mismatched libav manifest: ${libavManifest}`);
+const libavAssets = new Set<string>();
+for (const line of manifest.trim().split(/\r?\n/u)) {
+	const match = /^(?<hash>[0-9a-f]{64}) [ *](?<name>[\w.-]+)$/u.exec(line);
 	if (
-		['.map', '.mbt', '.md', '.svelte', '.ts', '.wasm'].includes(extname(file))
+		!match?.groups ||
+		match.groups.name === '.' ||
+		match.groups.name === '..'
+	) {
+		fail(`Invalid libav checksum: ${line}`);
+		continue;
+	}
+	const { hash, name } = match.groups;
+	const relative = `${libavDirectory}/${name}`;
+	libavAssets.add(relative);
+	if (!files.includes(relative)) {
+		fail(`Missing libav asset: ${relative}`);
+		continue;
+	}
+	const built = await readFile(resolve(outputDirectory, relative));
+	if (createHash('sha256').update(built).digest('hex') !== hash)
+		fail(`Mismatched libav checksum: ${relative}`);
+}
+if (![...libavAssets].some((file) => file.endsWith('.wasm')))
+	fail('The libav manifest is missing its .wasm asset');
+
+for (const file of files) {
+	const extension = extname(file);
+	if (
+		(extension === '.wasm' && !libavAssets.has(file)) ||
+		['.map', '.mbt', '.md', '.svelte', '.ts'].includes(extension)
 	) {
 		fail(`Source/runtime artifact must not ship: ${file}`);
 	}

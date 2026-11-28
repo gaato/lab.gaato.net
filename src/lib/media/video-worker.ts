@@ -1,7 +1,7 @@
 import type { EncodePlan } from './plan';
 import type { TranscodeResult } from './transcode';
 
-export type VideoWorkerPhase = 'inspect' | 'encode' | 'mux';
+export type VideoWorkerPhase = 'loading' | 'inspect' | 'encode' | 'mux';
 
 export interface VideoSourceInfo {
 	durationUs: number;
@@ -12,6 +12,7 @@ export interface VideoSourceInfo {
 		/** Clockwise rotation in degrees. */
 		rotation: 0 | 90 | 180 | 270;
 		fps: number;
+		hasAlpha: boolean;
 		bitrate: number;
 	};
 	audio?: {
@@ -22,8 +23,17 @@ export interface VideoSourceInfo {
 	};
 }
 
+export type VideoEngine = 'libav';
+export type VideoBackground = 'black' | 'white';
+
 export type VideoWorkerRequest =
-	| { type: 'inspect'; requestId: string | number; file: File }
+	| {
+			type: 'inspect';
+			requestId: string | number;
+			file: File;
+			engine?: VideoEngine;
+			keepAudio?: boolean;
+	  }
 	| {
 			type: 'encode';
 			requestId: string | number;
@@ -32,6 +42,8 @@ export type VideoWorkerRequest =
 			trimStartUs: number;
 			trimEndUs: number;
 			keepAudio: boolean;
+			engine?: VideoEngine;
+			background?: VideoBackground;
 	  }
 	| { type: 'cancel'; requestId: string | number };
 
@@ -43,6 +55,17 @@ export type VideoWorkerErrorCode =
 	| 'encode_unsupported'
 	| 'cancelled'
 	| 'internal';
+
+export class TranscodeError extends Error {
+	constructor(
+		readonly code: VideoWorkerErrorCode,
+		message: string,
+		readonly detail?: string
+	) {
+		super(message);
+		this.name = 'TranscodeError';
+	}
+}
 
 export type VideoWorkerResponse =
 	| { type: 'info'; requestId: string | number; info: VideoSourceInfo }
@@ -90,11 +113,29 @@ export function validateVideoWorkerRequest(
 	if (value.type === 'cancel')
 		return { ok: true, request: { type: 'cancel', requestId } };
 	if (!('file' in value) || !isFile(value.file)) return invalid(requestId);
+	const engine = 'engine' in value ? value.engine : undefined;
+	if (engine !== undefined && engine !== 'libav') return invalid(requestId);
+	const keepAudio = 'keepAudio' in value ? value.keepAudio : undefined;
+	if (keepAudio !== undefined && typeof keepAudio !== 'boolean')
+		return invalid(requestId);
 	if (value.type === 'inspect')
 		return {
 			ok: true,
-			request: { type: 'inspect', requestId, file: value.file }
+			request: {
+				type: 'inspect',
+				requestId,
+				file: value.file,
+				...(engine && { engine }),
+				...(keepAudio !== undefined && { keepAudio })
+			}
 		};
+	const background = 'background' in value ? value.background : undefined;
+	if (
+		background !== undefined &&
+		background !== 'black' &&
+		background !== 'white'
+	)
+		return invalid(requestId);
 	if (
 		value.type !== 'encode' ||
 		!('targetBytes' in value) ||
@@ -103,9 +144,11 @@ export function validateVideoWorkerRequest(
 		value.targetBytes <= 0 ||
 		!('trimStartUs' in value) ||
 		typeof value.trimStartUs !== 'number' ||
+		!Number.isFinite(value.trimStartUs) ||
 		value.trimStartUs < 0 ||
 		!('trimEndUs' in value) ||
 		typeof value.trimEndUs !== 'number' ||
+		!Number.isFinite(value.trimEndUs) ||
 		value.trimEndUs <= value.trimStartUs ||
 		!('keepAudio' in value) ||
 		typeof value.keepAudio !== 'boolean'

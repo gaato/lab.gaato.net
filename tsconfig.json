@@ -12,5 +12,10 @@
 		".svelte-kit/*.d.ts",
 		".svelte-kit/types/**/$types.d.ts"
 	],
-	"exclude": ["node_modules", "src/service-worker", "src/service-worker.*"]
+	"exclude": [
+		"node_modules",
+		"src/service-worker",
+		"src/service-worker.*",
+		"src/lib/media/fixtures/mpeg2-mp2.ts"
+	]
 }

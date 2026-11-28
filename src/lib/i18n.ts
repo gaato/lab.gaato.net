@@ -140,7 +140,7 @@ const ja = {
 		'Discord非公式のツールです。Discord Inc.とは関係ありません。',
 	'discordVideo.fileLabel': '動画ファイル',
 	'discordVideo.dropHint':
-		'ドラッグ＆ドロップや貼り付けでも選択できます。MP4、MOV、WebM、MKV、MPEG-TSなどに対応しています。',
+		'ドラッグ＆ドロップや貼り付けでも選択できます。MP4、MOV、WebM、MKV、AVI、WMV、FLV、MPEGなどに対応しています。',
 	'discordVideo.inspecting': '動画を確認しています…',
 	'discordVideo.inspected': '{name}を読み込みました。',
 	'discordVideo.sourceInfo':
@@ -161,6 +161,9 @@ const ja = {
 	'discordVideo.trimError':
 		'開始は0以上、終了は動画の長さ以下で、開始より後にしてください。',
 	'discordVideo.keepAudio': '音声を残す',
+	'discordVideo.background': '背景色',
+	'discordVideo.backgroundBlack': '黒',
+	'discordVideo.backgroundWhite': '白',
 	'discordVideo.plan': '圧縮予定',
 	'discordVideo.planVideo': '{width}×{height}、{fps} fps、映像 {bitrate} kbps',
 	'discordVideo.planAudioNone': '音声なし',
@@ -173,6 +176,7 @@ const ja = {
 	'discordVideo.compress': '動画を圧縮',
 	'discordVideo.cancel': 'キャンセル',
 	'discordVideo.phaseInspect': '動画を確認中',
+	'discordVideo.phaseLoading': 'デコーダを読み込み中（約1 MB）',
 	'discordVideo.phaseEncode': '映像を圧縮中',
 	'discordVideo.phaseMux': 'MP4を仕上げ中',
 	'discordVideo.progress': '{phase}… {percent}%',
@@ -531,7 +535,7 @@ const en: Catalog = {
 		'This is an unofficial tool and is not affiliated with Discord Inc.',
 	'discordVideo.fileLabel': 'Video file',
 	'discordVideo.dropHint':
-		'You can also drag and drop or paste a video. Supported formats include MP4, MOV, WebM, MKV, and MPEG-TS.',
+		'You can also drag and drop or paste a video. Supported formats include MP4, MOV, WebM, MKV, AVI, WMV, FLV, and MPEG.',
 	'discordVideo.inspecting': 'Inspecting video…',
 	'discordVideo.inspected': 'Loaded {name}.',
 	'discordVideo.sourceInfo':
@@ -552,6 +556,9 @@ const en: Catalog = {
 	'discordVideo.trimError':
 		'Start must be at least 0; end must be later than start and no later than the video duration.',
 	'discordVideo.keepAudio': 'Keep audio',
+	'discordVideo.background': 'Background colour',
+	'discordVideo.backgroundBlack': 'Black',
+	'discordVideo.backgroundWhite': 'White',
 	'discordVideo.plan': 'Compression plan',
 	'discordVideo.planVideo': '{width}×{height}, {fps} fps, video {bitrate} kbps',
 	'discordVideo.planAudioNone': 'No audio',
@@ -566,6 +573,7 @@ const en: Catalog = {
 	'discordVideo.compress': 'Compress video',
 	'discordVideo.cancel': 'Cancel',
 	'discordVideo.phaseInspect': 'Inspecting video',
+	'discordVideo.phaseLoading': 'Loading decoders (about 1 MB)',
 	'discordVideo.phaseEncode': 'Compressing video',
 	'discordVideo.phaseMux': 'Finishing MP4',
 	'discordVideo.progress': '{phase}… {percent}%',

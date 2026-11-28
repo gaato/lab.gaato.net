@@ -8,6 +8,7 @@ import {
 } from './transcode';
 import {
 	validateVideoWorkerRequest,
+	type VideoWorkerPhase,
 	type VideoWorkerRequest,
 	type VideoWorkerResponse
 } from './video-worker';
@@ -62,15 +63,19 @@ workerScope.addEventListener('message', (event) => {
 		return;
 	}
 	void (async () => {
+		const onProgress = (phase: VideoWorkerPhase, fraction: number) =>
+			workerScope.postMessage({
+				type: 'progress',
+				requestId: request.requestId,
+				phase,
+				fraction
+			});
 		try {
 			if (request.type === 'inspect') {
-				workerScope.postMessage({
-					type: 'progress',
-					requestId: request.requestId,
-					phase: 'inspect',
-					fraction: 0
+				const info = await inspectVideo(request.file, {
+					...request,
+					onProgress
 				});
-				const info = await inspectVideo(request.file);
 				workerScope.postMessage({
 					type: 'info',
 					requestId: request.requestId,
@@ -86,13 +91,9 @@ workerScope.addEventListener('message', (event) => {
 				trimEndUs: request.trimEndUs,
 				keepAudio: request.keepAudio,
 				cancellation: token,
-				onProgress: (phase, fraction) =>
-					workerScope.postMessage({
-						type: 'progress',
-						requestId: request.requestId,
-						phase,
-						fraction
-					}),
+				engine: request.engine,
+				background: request.background,
+				onProgress,
 				onPlan: (plan) =>
 					workerScope.postMessage({
 						type: 'plan',

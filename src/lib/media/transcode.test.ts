@@ -63,3 +63,66 @@ describe('inspectVideo', () => {
 		});
 	});
 });
+
+describe('libav inspection fallback', () => {
+	it.each([
+		{
+			name: 'qtrle-argb.mov',
+			codec: 'qtrle',
+			fps: 10,
+			hasAlpha: true,
+			audio: undefined
+		},
+		{
+			name: 'utvideo-pcm.avi',
+			codec: 'utvideo',
+			fps: 10,
+			hasAlpha: false,
+			audio: { codec: 'pcm_s16le', sampleRate: 22_050, channelCount: 1 }
+		},
+		{
+			name: 'mpeg2-mp2.ts',
+			codec: 'mpeg2video',
+			fps: 25,
+			hasAlpha: false,
+			audio: { codec: 'mp2', sampleRate: 48_000, channelCount: 1 }
+		},
+		{
+			name: 'h264-alac.mov',
+			codec: 'h264',
+			fps: 10,
+			hasAlpha: false,
+			audio: { codec: 'alac', sampleRate: 44_100, channelCount: 1 }
+		}
+	])(
+		'reads $name with the fallback',
+		async ({ name, codec, fps, hasAlpha, audio }) => {
+			const info = await inspectVideo(await fixture(name));
+			expect(info.video).toMatchObject({
+				codec,
+				width: 96,
+				height: 64,
+				fps,
+				hasAlpha
+			});
+			expect(info.durationUs / 1_000_000).toBeCloseTo(1);
+			if (audio) expect(info.audio).toMatchObject(audio);
+			else expect(info.audio).toBeUndefined();
+		}
+	);
+
+	it('forces libav for a recognized container and reads display rotation', async () => {
+		const info = await inspectVideo(await fixture('hevc-rotated.mov'), {
+			engine: 'libav'
+		});
+		expect(info.video).toMatchObject({ codec: 'hevc', rotation: 270 });
+		expect(info.video.fps).toBeCloseTo(30);
+	});
+
+	it('keeps Mediabunny for H.264 when the unsupported ALAC audio can be discarded', async () => {
+		const info = await inspectVideo(await fixture('h264-alac.mov'), {
+			keepAudio: false
+		});
+		expect(info.video.codec).toMatch(/^avc1\./u);
+	});
+});

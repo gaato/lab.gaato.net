@@ -4,3 +4,7 @@ coverage
 node_modules
 .pa11yci
 LICENSE
+# MPEG-TS video fixture.
+src/lib/media/fixtures/mpeg2-mp2.ts
+# Built by `bun run build:libav`; see vendor/libav/Containerfile.
+static/vendor/libav

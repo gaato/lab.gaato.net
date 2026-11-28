@@ -129,6 +129,22 @@ for (const packageName of ['@mediabunny/aac-encoder', '@mediabunny/ac3']) {
 	}
 }
 
+const libavHeading = '\nlibav.js 6.11.9.0.2 (lab1 decoder build)\n';
+const libavNoticeIndex = notices.indexOf(libavHeading);
+const libav = libavNoticeIndex < 0 ? '' : notices.slice(libavNoticeIndex);
+for (const required of [
+	'https://github.com/Yahweasel/libav.js/tree/v6.11.9.0.2',
+	'Corresponding source: vendor/libav/Containerfile in https://github.com/gaato/lab.gaato.net and the source archive attached to its GitHub release libav-6.11.9.0.2-lab1',
+	'FFmpeg 9.0.2 under LGPL-2.1-or-later',
+	'libav.js JavaScript wrapper (ISC)',
+	'Copyright (C) 2019-2025 Yahweasel',
+	'zlib 1.3.2 (zlib license)',
+	'(C) 1995-2022 Jean-loup Gailly and Mark Adler'
+]) {
+	if (!libav.includes(required))
+		failures.push(`libav notice is missing: ${required}`);
+}
+
 if (failures.length > 0) {
 	for (const failure of failures) console.error(`- ${failure}`);
 	throw new Error(

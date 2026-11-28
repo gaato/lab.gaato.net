@@ -1,3 +1,4 @@
+import { File } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 
 import { validateVideoWorkerRequest } from './video-worker';
@@ -58,4 +59,33 @@ describe('video worker protocol', () => {
 			});
 		}
 	});
+});
+
+it('validates the forced engine and the encode background', () => {
+	const file = new File([], 'video.mov');
+	const inspect = { type: 'inspect', requestId: 1, file, engine: 'libav' };
+	expect(validateVideoWorkerRequest(inspect)).toEqual({
+		ok: true,
+		request: inspect
+	});
+	expect(validateVideoWorkerRequest({ ...inspect, engine: 'other' }).ok).toBe(
+		false
+	);
+
+	const encode = {
+		...inspect,
+		type: 'encode',
+		targetBytes: 100,
+		trimStartUs: 0,
+		trimEndUs: 100,
+		keepAudio: true,
+		background: 'white'
+	};
+	expect(validateVideoWorkerRequest(encode)).toEqual({
+		ok: true,
+		request: encode
+	});
+	expect(
+		validateVideoWorkerRequest({ ...encode, background: 'transparent' }).ok
+	).toBe(false);
 });
