@@ -23,6 +23,18 @@ To run the full verification suite:
 bun run verify
 ```
 
+### libav.js build
+
+The Discord video compressor falls back to a custom libav.js build in `static/vendor/libav/` for inputs Mediabunny cannot read. Rebuild it with Podman:
+
+```fish
+bun run build:libav
+```
+
+`vendor/libav/Containerfile` pins every source by SHA-256 and builds without network access; `vendor/libav/fragments.json` lists the demuxers and decoders. When either changes, bump `VARIANT` in the Containerfile, because the file names are what browsers cache on. Then attach the sources to a GitHub release named after the files (as for [`libav-6.11.9.0.2-lab1`](https://github.com/gaato/lab.gaato.net/releases/tag/libav-6.11.9.0.2-lab1)) and update the source line in `static/THIRD_PARTY_NOTICES.txt`; FFmpeg's LGPL requires the corresponding source to stay available.
+
+The build must stay LGPL-only, and the Containerfile fails if GPL, version 3 or nonfree components are enabled. It also leaves out software decoders for H.264, HEVC, VC-1, RealVideo 3/4, SVQ3 and WMA Pro: those codecs are still covered by patents, or their status is unclear, and browsers decode the first two through WebCodecs under their own licenses.
+
 ### Ignored audit advisories
 
 `bun run audit` (run in CI) ignores these advisories. Remove an entry once its condition is met.

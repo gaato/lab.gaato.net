@@ -35,7 +35,7 @@ RUN tar xzf /tmp/libav.js.tar.gz --strip-components=1 \
 		"dist/libav-$LIBAVJS-$VARIANT.mjs" "dist/libav-$LIBAVJS-$VARIANT.wasm.mjs"
 
 # Keep the build LGPL-only and free of the decoders left to WebCodecs for
-# patent reasons; README.md (License) explains both.
+# patent reasons; README.md (libav.js build) explains both.
 RUN config=build/ffmpeg-9.0.2/build-base-$VARIANT \
 	&& grep -qx '#define CONFIG_GPL 0' "$config/config.h" \
 	&& grep -qx '#define CONFIG_VERSION3 0' "$config/config.h" \
