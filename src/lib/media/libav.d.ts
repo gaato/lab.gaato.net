@@ -8,7 +8,6 @@ export interface LibavFrontend {
 }
 
 export interface Stream {
-	ptr: number;
 	index: number;
 	codecpar: number;
 	codec_type: number;
@@ -20,7 +19,6 @@ export interface Stream {
 
 export interface CodecParameters {
 	format: number;
-	codec_tag?: number;
 	extradata?: Uint8Array<ArrayBuffer>;
 	bit_rate?: number;
 	bit_ratehi?: number;
@@ -44,7 +42,7 @@ export interface Packet {
 	flags?: number;
 }
 
-export type AudioPlane =
+type AudioPlane =
 	| Uint8Array
 	| Int16Array
 	| Int32Array

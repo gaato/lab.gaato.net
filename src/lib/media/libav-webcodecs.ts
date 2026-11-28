@@ -16,24 +16,21 @@ function annexBParameterSet(
 	return start < 0 ? undefined : data.subarray(start);
 }
 
-function hevcCodec(
-	profileTier: number,
-	compatibility: Uint8Array,
-	constraints: Uint8Array,
-	level: number
-) {
+// hvcC and an SPS RBSP put the profile, compatibility and level at the same offsets.
+function hevcCodec(header: Uint8Array) {
+	const profileTier = header[1];
 	const space = ['', 'A', 'B', 'C'][profileTier >> 6];
 	const profile = profileTier & 31;
 	let flags = 0;
-	for (const byte of [...compatibility].reverse()) {
+	for (let i = 5; i >= 2; i--) {
 		for (let bit = 0; bit < 8; bit++)
-			flags = (flags << 1) | ((byte >> bit) & 1);
+			flags = (flags << 1) | ((header[i] >> bit) & 1);
 	}
 	const tier = profileTier & 32 ? 'H' : 'L';
-	const suffix = Array.from(constraints, hex)
+	const suffix = Array.from(header.subarray(6, 12), hex)
 		.join('.')
 		.replace(/(?:^|\.)00(?:\.00)*$/u, '');
-	return `hvc1.${space}${profile}.${(flags >>> 0).toString(16)}.${tier}${level}${suffix ? `.${suffix}` : ''}`;
+	return `hvc1.${space}${profile}.${(flags >>> 0).toString(16)}.${tier}${header[12]}${suffix ? `.${suffix}` : ''}`;
 }
 
 export function videoDecoderConfig(
@@ -69,15 +66,8 @@ export function videoDecoderConfig(
 			};
 		}
 		case 'hevc': {
-			if (extra?.[0] === 1 && extra.length >= 23) {
-				const codec = hevcCodec(
-					extra[1],
-					extra.subarray(2, 6),
-					extra.subarray(6, 12),
-					extra[12]
-				);
-				return { ...dimensions, codec, description: extra };
-			}
+			if (extra?.[0] === 1 && extra.length >= 23)
+				return { ...dimensions, codec: hevcCodec(extra), description: extra };
 			const isSps = (header: number) => ((header >> 1) & 63) === 33;
 			const sps =
 				(extra && annexBParameterSet(extra, isSps)) ??
@@ -91,12 +81,7 @@ export function videoDecoderConfig(
 				);
 			const codec =
 				rbsp && rbsp.length >= 13
-					? hevcCodec(
-							rbsp[1],
-							rbsp.subarray(2, 6),
-							rbsp.subarray(6, 12),
-							rbsp[12]
-						)
+					? hevcCodec(rbsp)
 					: `hvc1.${profile > 0 ? profile : 1}.6.L${level > 0 ? level : 120}`;
 			return { ...dimensions, codec };
 		}
@@ -105,9 +90,7 @@ export function videoDecoderConfig(
 		case 'vp9': {
 			// VP9 MP4 records pack bit depth in the high nibble of byte 3 (after profile and level).
 			const record =
-				extra?.length &&
-				extra.length >= 8 &&
-				(extra[2] >> 4 === 8 || extra[2] >> 4 === 10 || extra[2] >> 4 === 12)
+				extra && extra.length >= 8 && [8, 10, 12].includes(extra[2] >> 4)
 					? extra
 					: undefined;
 			return {

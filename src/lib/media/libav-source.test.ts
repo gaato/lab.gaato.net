@@ -1,10 +1,39 @@
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { openLibavSource, toPlanarFloat } from './libav-source';
 import { videoDecoderConfig } from './libav-webcodecs';
 import { TranscodeError } from './video-worker';
 import { nearestFrameSlot } from './timing';
+
+const libavBase = fileURLToPath(
+	new URL('../../../static/vendor/libav/', import.meta.url)
+);
+
+async function fixture(name: string) {
+	return new Blob([
+		await readFile(new URL(`./fixtures/${name}`, import.meta.url))
+	]);
+}
+
+// The software decoder and scaler are real. The stand-in captures their output in Node.
+function stubFrames() {
+	const close = vi.fn();
+	vi.stubGlobal(
+		'VideoFrame',
+		class {
+			timestamp: number;
+			close = close;
+			constructor(_rgba: Uint8Array, init: VideoFrameBufferInit) {
+				this.timestamp = init.timestamp;
+			}
+		}
+	);
+	return close;
+}
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('nearestFrameSlot', () => {
 	it('chooses the closest frame and resolves a tie in presentation order', () => {
@@ -48,109 +77,70 @@ describe('toPlanarFloat', () => {
 });
 
 it('rebases and trims MPEG-TS after a seek without losing the preceding keyframe', async () => {
-	const file = new Blob([
-		await readFile(new URL('./fixtures/mpeg2-mp2.ts', import.meta.url))
-	]);
-	const check = () => {};
-	const source = await openLibavSource(file, { check });
+	const source = await openLibavSource(
+		await fixture('mpeg2-mp2.ts'),
+		{},
+		libavBase
+	);
 	const videoTimes: number[] = [];
 	const audio: { timestamp: number; frames: number; rate: number }[] = [];
-	// The software decoder and scaler are real. The stand-in captures their output in Node.
-	vi.stubGlobal(
-		'VideoFrame',
-		class {
-			timestamp: number;
-			constructor(_rgba: Uint8Array, init: VideoFrameBufferInit) {
-				this.timestamp = init.timestamp;
-			}
-			close() {}
+	stubFrames();
+	await source.decode({
+		startUs: 400_000,
+		endUs: 560_000,
+		async video(_frame, time) {
+			videoTimes.push(time);
+		},
+		async audio(samples, channels, rate, timestamp) {
+			audio.push({ timestamp, frames: samples.length / channels, rate });
 		}
-	);
-	try {
-		await source.decode({
-			startUs: 400_000,
-			endUs: 560_000,
-			keepAudio: true,
-			check,
-			async video(_frame, time) {
-				videoTimes.push(time);
-			},
-			async audio(samples, channels, rate, timestamp) {
-				audio.push({ timestamp, frames: samples.length / channels, rate });
-			}
-		});
-		expect(videoTimes).toEqual([0, 40_000, 80_000, 120_000]);
-		expect(audio[0].timestamp).toBeLessThan(1_000_000 / 48_000);
-		expect(audio.every(({ rate }) => rate === 48_000)).toBe(true);
-		expect(audio.reduce((total, sample) => total + sample.frames, 0)).toBe(
-			7_680
-		);
-	} finally {
-		vi.unstubAllGlobals();
-	}
+	});
+	expect(videoTimes).toEqual([0, 40_000, 80_000, 120_000]);
+	expect(audio[0].timestamp).toBeLessThan(1_000_000 / 48_000);
+	expect(audio.every(({ rate }) => rate === 48_000)).toBe(true);
+	expect(audio.reduce((total, sample) => total + sample.frames, 0)).toBe(7_680);
 });
 
 it('stops software decode on cancellation and releases the demuxer for the next job', async () => {
-	const file = new Blob([
-		await readFile(new URL('./fixtures/qtrle-argb.mov', import.meta.url))
-	]);
+	const file = await fixture('qtrle-argb.mov');
 	const controller = new AbortController();
 	const cancelled = new TranscodeError('cancelled', 'cancelled');
-	const check = () => {
-		if (controller.signal.aborted) throw cancelled;
-	};
-	const source = await openLibavSource(file, { check });
-	let delivered = 0;
-	let closed = 0;
-	vi.stubGlobal(
-		'VideoFrame',
-		class {
-			timestamp: number;
-			constructor(_rgba: Uint8Array, init: VideoFrameBufferInit) {
-				this.timestamp = init.timestamp;
-			}
-			close() {
-				closed++;
-			}
-		}
+	const source = await openLibavSource(
+		file,
+		{ signal: controller.signal },
+		libavBase
 	);
-	try {
-		await expect(
-			source.decode({
-				startUs: 0,
-				endUs: 1_000_000,
-				keepAudio: false,
-				check,
-				async video() {
-					delivered++;
-					controller.abort();
-				},
-				async audio() {}
-			})
-		).rejects.toBe(cancelled);
-		expect(delivered).toBe(1);
-		expect(closed).toBe(1);
-		const reloaded = await openLibavSource(file, { check() {} });
-		expect(reloaded.info.video.codec).toBe('qtrle');
-	} finally {
-		vi.unstubAllGlobals();
-	}
+	let delivered = 0;
+	const close = stubFrames();
+	const decoding = source.decode({
+		startUs: 0,
+		endUs: 1_000_000,
+		signal: controller.signal,
+		async video() {
+			delivered++;
+			controller.abort(cancelled);
+		}
+	});
+	const [, reloaded] = await Promise.all([
+		expect(decoding).rejects.toBe(cancelled),
+		openLibavSource(file, {}, libavBase)
+	]);
+	expect(delivered).toBe(1);
+	expect(close).toHaveBeenCalledTimes(1);
+	expect(reloaded.info.video.codec).toBe('qtrle');
 });
 
 it('reports the codec when the WebCodecs decoder is unavailable', async () => {
-	const file = new Blob([
-		await readFile(new URL('./fixtures/h264-alac.mov', import.meta.url))
-	]);
-	const check = () => {};
-	const source = await openLibavSource(file, { check });
+	const source = await openLibavSource(
+		await fixture('h264-alac.mov'),
+		{},
+		libavBase
+	);
 	await expect(
 		source.decode({
 			startUs: 0,
 			endUs: 1_000_000,
-			keepAudio: true,
-			check,
-			async video() {},
-			async audio() {}
+			async video() {}
 		})
 	).rejects.toMatchObject(
 		new TranscodeError(

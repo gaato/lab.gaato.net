@@ -1,5 +1,4 @@
 import type {
-	AudioPlane,
 	CodecParameters,
 	Frame,
 	Libav,
@@ -14,7 +13,6 @@ import {
 	type VideoWorkerPhase
 } from './video-worker';
 
-const directory = '/vendor/libav/';
 const frontend = 'libav-6.11.9.0.2-lab1.mjs';
 const readLimit = 128 * 1024;
 const noTimestamp = -(2 ** 63);
@@ -26,19 +24,12 @@ let loading: Promise<Libav> | undefined;
 let loaded = false;
 let pending = Promise.resolve();
 
-type SourceControls = {
-	check: () => void;
-	onProgress?: (phase: VideoWorkerPhase, fraction: number) => void;
-};
-
 type DecodeRange = {
 	startUs: number;
 	endUs: number;
-	keepAudio: boolean;
 	signal?: AbortSignal;
-	check: () => void;
 	video: (frame: VideoFrame, timestampUs: number) => Promise<void>;
-	audio: (
+	audio?: (
 		data: Float32Array<ArrayBuffer>,
 		channels: number,
 		sampleRate: number,
@@ -46,16 +37,14 @@ type DecodeRange = {
 	) => Promise<void>;
 };
 
-async function load({ onProgress }: SourceControls) {
+async function load(
+	base: string,
+	onProgress?: (phase: VideoWorkerPhase, fraction: number) => void
+) {
 	const cold = !loaded;
 	if (cold) onProgress?.('loading', 0);
 	loading ??= (async () => {
-		const inNode = import.meta.url.startsWith('file:');
-		const baseUrl = inNode
-			? new URL('../../../static' + directory, import.meta.url)
-			: new URL(directory, globalThis.location.href);
-		const base = inNode ? decodeURIComponent(baseUrl.pathname) : baseUrl.href;
-		const url = new URL(frontend, baseUrl).href;
+		const url = base + frontend;
 		const { default: module } = (await import(/* @vite-ignore */ url)) as {
 			default: LibavFrontend;
 		};
@@ -71,45 +60,54 @@ async function load({ onProgress }: SourceControls) {
 	return libav;
 }
 
-async function withDemuxer<T>(
+type Demuxer = { fmt: number; packet: number; video: Stream; audio?: Stream };
+
+function withDemuxer<T>(
 	libav: Libav,
 	file: Blob,
-	check: () => void,
-	run: (fmt: number, streams: Stream[], packet: number) => Promise<T>
-): Promise<T> {
-	// A readahead operation can suspend the single-threaded WASM instance.
-	const previous = pending;
-	let release!: () => void;
-	pending = new Promise<void>((resolve) => {
-		release = resolve;
-	});
-	await previous;
-	const name = 'input';
-	let opened = false;
-	let fmt = 0;
-	let packet = 0;
-	try {
-		check();
+	signal: AbortSignal | undefined,
+	run: (demuxer: Demuxer) => Promise<T>
+) {
+	// Worker jobs can overlap, and readahead can suspend the single-threaded WASM instance.
+	const job = pending.then(async () => {
+		signal?.throwIfAborted();
+		const name = 'input';
 		await libav.mkreadaheadfile(name, file);
-		opened = true;
-		let streams: Stream[];
+		let fmt = 0;
+		let packet = 0;
 		try {
-			[fmt, streams] = await libav.ff_init_demuxer_file(name);
-		} catch (error) {
-			throw new TranscodeError('container_unsupported', String(error));
-		}
-		check();
-		packet = await libav.av_packet_alloc();
-		return await run(fmt, streams, packet);
-	} finally {
-		try {
+			let streams: Stream[];
+			try {
+				[fmt, streams] = await libav.ff_init_demuxer_file(name);
+			} catch (error) {
+				throw new TranscodeError('container_unsupported', String(error));
+			}
+			signal?.throwIfAborted();
+			const video = streams.find(
+				({ codec_type }) => codec_type === libav.AVMEDIA_TYPE_VIDEO
+			);
+			const audio = streams.find(
+				({ codec_type }) => codec_type === libav.AVMEDIA_TYPE_AUDIO
+			);
+			if (!video)
+				throw new TranscodeError(
+					'codec_unsupported',
+					'the file has no video track',
+					'none'
+				);
+			packet = await libav.av_packet_alloc();
+			return await run({ fmt, packet, video, audio });
+		} finally {
 			if (packet) await libav.av_packet_free_js(packet);
 			if (fmt) await libav.avformat_close_input_js(fmt);
-			if (opened) await libav.unlinkreadaheadfile(name);
-		} finally {
-			release();
+			await libav.unlinkreadaheadfile(name);
 		}
-	}
+	});
+	pending = job.then(
+		() => {},
+		() => {}
+	);
+	return job;
 }
 
 function timeUnitUs(stream: Stream) {
@@ -160,27 +158,23 @@ function bitrate(libav: Libav, params: CodecParameters) {
 	);
 }
 
-export async function openLibavSource(file: Blob, controls: SourceControls) {
-	const libav = await load(controls);
-	const { check } = controls;
+export async function openLibavSource(
+	file: Blob,
+	{
+		signal,
+		onProgress
+	}: {
+		signal?: AbortSignal;
+		onProgress?: (phase: VideoWorkerPhase, fraction: number) => void;
+	} = {},
+	base = '/vendor/libav/'
+) {
+	const libav = await load(base, onProgress);
 	const probe = await withDemuxer(
 		libav,
 		file,
-		check,
-		async (fmt, streams, packet) => {
-			const video = streams.find(
-				({ codec_type }) => codec_type === libav.AVMEDIA_TYPE_VIDEO
-			);
-			const audio = streams.find(
-				({ codec_type }) => codec_type === libav.AVMEDIA_TYPE_AUDIO
-			);
-			if (!video)
-				throw new TranscodeError(
-					'codec_unsupported',
-					'the file has no video track',
-					'none'
-				);
-
+		signal,
+		async ({ fmt, packet, video, audio }) => {
 			const params = await libav.ff_copyout_codecpar(video.codecpar);
 			const codec = await libav.avcodec_get_name(video.codec_id);
 			const descriptor =
@@ -192,17 +186,11 @@ export async function openLibavSource(file: Blob, controls: SourceControls) {
 			const depth = descriptor
 				? await libav.AVPixFmtDescriptor_comp_depth(params.format, 0)
 				: 8;
-			const audioParams =
-				audio && (await libav.ff_copyout_codecpar(audio.codecpar));
-			const audioDecodable = Boolean(
-				audio && (await libav.avcodec_find_decoder(audio.codec_id))
-			);
-
 			// Stream frame-rate fields are not exported by this build. Sample initial packets.
 			const times: { pts: number; duration: number }[] = [];
 			let firstPacket: Uint8Array | undefined;
 			for (let i = 0; i < 32 && times.length < 32; i++) {
-				check();
+				signal?.throwIfAborted();
 				const [status, packets] = await libav.ff_read_frame_multi(fmt, packet, {
 					limit: readLimit
 				});
@@ -253,10 +241,11 @@ export async function openLibavSource(file: Blob, controls: SourceControls) {
 				depth || 8,
 				firstPacket
 			);
-			const softwareVideo =
-				!decoderConfig &&
-				Boolean(await libav.avcodec_find_decoder(video.codec_id));
-			if ((!softwareVideo && !decoderConfig) || !width || !height)
+			if (
+				!width ||
+				!height ||
+				(!decoderConfig && !(await libav.avcodec_find_decoder(video.codec_id)))
+			)
 				throw new TranscodeError(
 					'decode_unsupported',
 					'no video decoder available',
@@ -273,21 +262,23 @@ export async function openLibavSource(file: Blob, controls: SourceControls) {
 					fps,
 					hasAlpha,
 					bitrate: bitrate(libav, params)
-				},
-				...(audio &&
-					audioParams && {
-						audio: {
-							codec: await libav.avcodec_get_name(audio.codec_id),
-							channelCount: audioParams.channels ?? 0,
-							sampleRate: audioParams.sample_rate ?? 0,
-							bitrate: bitrate(libav, audioParams)
-						}
-					})
+				}
 			};
+			let audioDecodable = false;
+			if (audio) {
+				const params = await libav.ff_copyout_codecpar(audio.codecpar);
+				info.audio = {
+					codec: await libav.avcodec_get_name(audio.codec_id),
+					channelCount: params.channels ?? 0,
+					sampleRate: params.sample_rate ?? 0,
+					bitrate: bitrate(libav, params)
+				};
+				audioDecodable = Boolean(
+					await libav.avcodec_find_decoder(audio.codec_id)
+				);
+			}
 			return {
 				info,
-				videoIndex: video.index,
-				audioIndex: audio?.index,
 				audioDecodable,
 				decoderConfig,
 				originUs,
@@ -302,8 +293,8 @@ export async function openLibavSource(file: Blob, controls: SourceControls) {
 		frameIntervalUs: probe.frameIntervalUs,
 		async decode(range: DecodeRange) {
 			const run = (seek: boolean) =>
-				withDemuxer(libav, file, range.check, (fmt, streams, packet) =>
-					decodeRange(libav, fmt, packet, streams, probe, range, seek)
+				withDemuxer(libav, file, range.signal, (demuxer) =>
+					decodeRange(libav, demuxer, probe, range, seek)
 				);
 			if (range.startUs === 0 || !(await run(true))) await run(false);
 		}
@@ -321,7 +312,6 @@ async function webVideoDecoder(
 	libav: Libav,
 	stream: Stream,
 	emit: (frame: VideoFrame) => Promise<void>,
-	check: () => void,
 	signal?: AbortSignal
 ): Promise<VideoDecoderState> {
 	const unsupported = () =>
@@ -336,7 +326,7 @@ async function webVideoDecoder(
 	)
 		throw unsupported();
 
-	check();
+	signal?.throwIfAborted();
 	const frames: VideoFrame[] = [];
 	let failed = false;
 	let keyNeeded = true;
@@ -355,15 +345,7 @@ async function webVideoDecoder(
 
 	async function drain() {
 		if (failed) throw unsupported();
-		while (frames.length) {
-			const frame = frames.shift()!;
-			// The caller receives a borrowed frame and finishes with it before this returns.
-			try {
-				await emit(frame);
-			} finally {
-				frame.close();
-			}
-		}
+		while (frames.length) await emit(frames.shift()!);
 	}
 
 	function close() {
@@ -375,7 +357,7 @@ async function webVideoDecoder(
 	return {
 		async push(packets, fin) {
 			for (const packet of packets) {
-				check();
+				signal?.throwIfAborted();
 				if (failed) throw unsupported();
 				const key = Boolean((packet.flags ?? 0) & avPacketKey);
 				if (keyNeeded && !key) continue;
@@ -384,7 +366,7 @@ async function webVideoDecoder(
 				keyNeeded = false;
 				while (decoder.decodeQueueSize >= 8 && !failed) {
 					await new Promise<void>((resolve) => setTimeout(resolve, 0));
-					check();
+					signal?.throwIfAborted();
 					await drain();
 				}
 				try {
@@ -419,9 +401,7 @@ async function initDecoder(libav: Libav, stream: Stream) {
 		time_base: [stream.time_base_num, stream.time_base_den]
 	});
 	return {
-		ctx,
-		packet,
-		frame,
+		args: [ctx, packet, frame] as const,
 		close: () => libav.ff_free_decoder(ctx, packet, frame)
 	};
 }
@@ -433,7 +413,7 @@ async function softwareVideoDecoder(
 	originUs: number,
 	interval: number,
 	emit: (frame: VideoFrame) => Promise<void>,
-	check: () => void,
+	signal: AbortSignal | undefined,
 	inRange: (pts: number) => boolean
 ): Promise<VideoDecoderState> {
 	const decoder = await initDecoder(libav, stream).catch(() => {
@@ -449,16 +429,13 @@ async function softwareVideoDecoder(
 	let nextPts = originUs;
 	return {
 		async push(packets, fin) {
-			const frames = await libav.ff_decode_multi(
-				decoder.ctx,
-				decoder.packet,
-				decoder.frame,
-				packets,
-				{ fin, copyoutFrame: 'ptr' }
-			);
+			const frames = await libav.ff_decode_multi(...decoder.args, packets, {
+				fin,
+				copyoutFrame: 'ptr'
+			});
 			try {
 				for (const frame of frames) {
-					check();
+					signal?.throwIfAborted();
 					const pts =
 						timestamp(
 							libav,
@@ -509,11 +486,7 @@ async function softwareVideoDecoder(
 						timestamp: pts,
 						layout
 					});
-					try {
-						await emit(video);
-					} finally {
-						video.close();
-					}
+					await emit(video);
 				}
 			} finally {
 				for (const frame of frames) await libav.av_frame_free_js(frame);
@@ -539,7 +512,7 @@ export function toPlanarFloat(
 	const planar = Array.isArray(data);
 	const stride = planar ? 1 : sourceChannels;
 	for (let ch = 0; ch < channels; ch++) {
-		const plane: AudioPlane = planar ? data[ch] : data;
+		const plane = planar ? data[ch] : data;
 		const offset = start * stride + (planar ? 0 : ch);
 		const bias = plane instanceof Uint8Array ? 128 : 0;
 		const float =
@@ -554,13 +527,9 @@ export function toPlanarFloat(
 
 async function decodeRange(
 	libav: Libav,
-	fmt: number,
-	packet: number,
-	streams: Stream[],
+	{ fmt, packet, video, audio: audioTrack }: Demuxer,
 	probe: {
 		info: VideoSourceInfo;
-		videoIndex: number;
-		audioIndex?: number;
 		decoderConfig?: VideoDecoderConfig;
 		originUs: number;
 		frameIntervalUs: number;
@@ -569,10 +538,8 @@ async function decodeRange(
 	seek: boolean
 ) {
 	const { info, originUs } = probe;
-	const video = streams.find(({ index }) => index === probe.videoIndex)!;
-	const audio = range.keepAudio
-		? streams.find(({ index }) => index === probe.audioIndex)
-		: undefined;
+	const { signal } = range;
+	const audio = range.audio && audioTrack;
 	const start = originUs + range.startUs;
 	const end = originUs + range.endUs;
 	const read = () =>
@@ -603,9 +570,14 @@ async function decodeRange(
 		return pts >= start && pts < end;
 	}
 	const emit = async (frame: VideoFrame) => {
-		range.check();
-		if (inRange(frame.timestamp))
-			await range.video(frame, frame.timestamp - start);
+		// The sink borrows the frame until its promise settles.
+		try {
+			signal?.throwIfAborted();
+			if (inRange(frame.timestamp))
+				await range.video(frame, frame.timestamp - start);
+		} finally {
+			frame.close();
+		}
 	};
 	const videoDecoder = probe.decoderConfig
 		? await webVideoDecoder(
@@ -614,8 +586,7 @@ async function decodeRange(
 				libav,
 				video,
 				emit,
-				range.check,
-				range.signal
+				signal
 			)
 		: await softwareVideoDecoder(
 				libav,
@@ -624,7 +595,7 @@ async function decodeRange(
 				originUs,
 				probe.frameIntervalUs,
 				emit,
-				range.check,
+				signal,
 				inRange
 			);
 
@@ -634,29 +605,26 @@ async function decodeRange(
 		while (!videoDone || !audioDone) {
 			// Let the worker receive cancel messages even when the input is already buffered.
 			await new Promise<void>((resolve) => setTimeout(resolve, 0));
-			range.check();
+			signal?.throwIfAborted();
 			const [status, packets] = prefetched ?? (await read());
 			prefetched = undefined;
 			checkRead(libav, status);
 			const fin = status === libav.AVERROR_EOF;
 			const videoPackets = packets[video.index] ?? [];
 			for (let i = 0; !videoDone && i < videoPackets.length; i += 8) {
-				range.check();
+				signal?.throwIfAborted();
 				await videoDecoder.push(videoPackets.slice(i, i + 8), false);
 			}
 			if (fin && !videoDone) await videoDecoder.push([], true);
 
 			if (audio && audioDecoder && !audioDone) {
-				const { ctx, packet, frame } = audioDecoder;
 				const frames = await libav.ff_decode_multi(
-					ctx,
-					packet,
-					frame,
+					...audioDecoder.args,
 					packets[audio.index] ?? [],
 					{ fin }
 				);
 				for (const sample of frames) {
-					range.check();
+					signal?.throwIfAborted();
 					const rate = sample.sample_rate || info.audio!.sampleRate;
 					const channels = sample.channels || info.audio!.channelCount;
 					const count = sample.nb_samples ?? 0;
@@ -679,7 +647,7 @@ async function decodeRange(
 						Math.ceil(((end - pts) * rate) / 1_000_000)
 					);
 					if (from < to) {
-						await range.audio(
+						await range.audio!(
 							toPlanarFloat(sample.data, channels, from, to),
 							Math.min(2, channels),
 							rate,

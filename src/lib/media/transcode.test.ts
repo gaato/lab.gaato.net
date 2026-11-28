@@ -1,8 +1,13 @@
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
 import { inspectVideo } from './transcode';
+
+const libavBase = fileURLToPath(
+	new URL('../../../static/vendor/libav/', import.meta.url)
+);
 
 async function fixture(name: string): Promise<Blob> {
 	return new Blob([
@@ -55,9 +60,9 @@ describe('inspectVideo', () => {
 		expect(info.audio).toBeUndefined();
 	});
 
-	it('identifies unrecognized input for a future fallback', async () => {
+	it('reports an unsupported container after fallback', async () => {
 		await expect(
-			inspectVideo(new Blob(['unknown format']))
+			inspectVideo(new Blob(['unknown format']), { libavBase })
 		).rejects.toMatchObject({
 			code: 'container_unsupported'
 		});
@@ -97,7 +102,7 @@ describe('libav inspection fallback', () => {
 	])(
 		'reads $name with the fallback',
 		async ({ name, codec, fps, hasAlpha, audio }) => {
-			const info = await inspectVideo(await fixture(name));
+			const info = await inspectVideo(await fixture(name), { libavBase });
 			expect(info.video).toMatchObject({
 				codec,
 				width: 96,
@@ -113,16 +118,10 @@ describe('libav inspection fallback', () => {
 
 	it('forces libav for a recognized container and reads display rotation', async () => {
 		const info = await inspectVideo(await fixture('hevc-rotated.mov'), {
-			engine: 'libav'
+			engine: 'libav',
+			libavBase
 		});
 		expect(info.video).toMatchObject({ codec: 'hevc', rotation: 270 });
 		expect(info.video.fps).toBeCloseTo(30);
-	});
-
-	it('keeps Mediabunny for H.264 when the unsupported ALAC audio can be discarded', async () => {
-		const info = await inspectVideo(await fixture('h264-alac.mov'), {
-			keepAudio: false
-		});
-		expect(info.video.codec).toMatch(/^avc1\./u);
 	});
 });

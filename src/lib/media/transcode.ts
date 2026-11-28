@@ -35,16 +35,15 @@ import {
 	type VideoWorkerPhase
 } from './video-worker';
 
-export { TranscodeError } from './video-worker';
-
 export interface CancellationToken {
 	controller: AbortController;
 	stop?: () => Promise<void>;
+	stopping?: Promise<void>;
 }
 
 interface InspectOptions {
 	engine?: VideoEngine;
-	keepAudio?: boolean;
+	libavBase?: string;
 	onProgress?: (phase: VideoWorkerPhase, fraction: number) => void;
 }
 
@@ -72,7 +71,7 @@ export function createCancellationToken(): CancellationToken {
 export function cancelTranscode(token: CancellationToken): void {
 	if (token.controller.signal.aborted) return;
 	token.controller.abort();
-	void token.stop?.().catch(() => {
+	token.stopping = token.stop?.().catch(() => {
 		// Cancellation still takes precedence if output cleanup fails.
 	});
 }
@@ -87,11 +86,6 @@ function setWorkerUrl(name: string, url: string): void {
 		url;
 }
 
-function openInput(file: Blob): Input {
-	setWorkerUrl('mediabunny', mediabunnyWorkerUrl);
-	return new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
-}
-
 async function codecName(track: InputTrack): Promise<string> {
 	return (
 		(await track.getCodecParameterString()) ??
@@ -101,21 +95,12 @@ async function codecName(track: InputTrack): Promise<string> {
 }
 
 async function readSource(input: Input) {
-	const format = await input.getFormat().catch((error: unknown) => {
-		if (error instanceof UnsupportedInputFormatError)
-			throw new TranscodeError('container_unsupported', error.message);
-		throw error;
-	});
+	const format = await input.getFormat();
 	const [video, audio] = await Promise.all([
 		input.getPrimaryVideoTrack(),
 		input.getPrimaryAudioTrack()
 	]);
-	if (!video)
-		throw new TranscodeError(
-			'codec_unsupported',
-			'the file has no video track',
-			'none'
-		);
+	if (!video) return;
 
 	// Transport stream timestamps can start at an arbitrary broadcast clock time.
 	const [end, timeOrigin, videoInfo, audioInfo] = await Promise.all([
@@ -162,92 +147,82 @@ async function readSource(input: Input) {
 	return { info, video, audio, timeOrigin, end };
 }
 
-type BunnySource = Awaited<ReturnType<typeof readSource>> & { input: Input };
-type Source = BunnySource | LibavSource;
-type AttemptResult = { audioDropped: boolean } | { fallback: LibavSource };
+type BunnySource = NonNullable<Awaited<ReturnType<typeof readSource>>> & {
+	input: Input;
+	audioDecodable: boolean;
+};
 
-// Inspecting metadata in Node does not require a WebCodecs implementation.
-const metadataOnly = typeof globalThis.location === 'undefined';
-
-async function prepareVideo(track: BunnySource['video']) {
-	const codec = await track.getCodec();
-	if (codec === 'prores' && !(await track.canDecode())) {
-		setWorkerUrl('turbores', turboresWorkerUrl);
-		const { registerProresDecoder } = await import('@mediabunny/prores');
-		registerProresDecoder();
+async function canDecode(track: InputTrack): Promise<boolean> {
+	if (await track.canDecode()) return true;
+	switch (await track.getCodec()) {
+		case 'prores': {
+			setWorkerUrl('turbores', turboresWorkerUrl);
+			const { registerProresDecoder } = await import('@mediabunny/prores');
+			registerProresDecoder();
+			break;
+		}
+		case 'ac3':
+		case 'eac3': {
+			setWorkerUrl('@mediabunny/ac3', ac3WorkerUrl);
+			const { registerAc3Decoder } = await import('@mediabunny/ac3');
+			registerAc3Decoder();
+			break;
+		}
+		default:
+			return false;
 	}
-	return Boolean(codec) && (metadataOnly || (await track.canDecode()));
-}
-
-async function prepareAudio(track: NonNullable<BunnySource['audio']>) {
-	const codec = await track.getCodec();
-	if ((codec === 'ac3' || codec === 'eac3') && !(await track.canDecode())) {
-		setWorkerUrl('@mediabunny/ac3', ac3WorkerUrl);
-		const { registerAc3Decoder } = await import('@mediabunny/ac3');
-		registerAc3Decoder();
-	}
-	return Boolean(codec) && (metadataOnly || (await track.canDecode()));
-}
-
-function libavControls(options: InspectOptions, token: CancellationToken) {
-	return {
-		check: () => throwIfCancelled(token),
-		onProgress: options.onProgress
-	};
-}
-
-async function tryLibavAudio(
-	file: Blob,
-	controls: ReturnType<typeof libavControls>
-) {
-	try {
-		const source = await openLibavSource(file, controls);
-		return source.audioDecodable ? source : undefined;
-	} catch {
-		controls.check();
-		// Conversion can still produce an MP4 without this audio track.
-		return undefined;
-	}
+	return track.canDecode();
 }
 
 async function selectSource(
 	file: Blob,
 	options: InspectOptions,
-	token: CancellationToken
-): Promise<Source> {
+	signal?: AbortSignal,
+	keepAudio?: boolean
+): Promise<BunnySource | LibavSource> {
 	options.onProgress?.('inspect', 0);
-	const controls = libavControls(options, token);
-	if (options.engine === 'libav') return openLibavSource(file, controls);
+	const openLibav = () =>
+		openLibavSource(
+			file,
+			{ signal, onProgress: options.onProgress },
+			options.libavBase
+		);
+	if (options.engine === 'libav') return openLibav();
 
-	const input = openInput(file);
+	setWorkerUrl('mediabunny', mediabunnyWorkerUrl);
+	const input = new Input({
+		formats: ALL_FORMATS,
+		source: new BlobSource(file)
+	});
 	let retained = false;
 	try {
-		let source: Awaited<ReturnType<typeof readSource>>;
-		try {
-			source = await readSource(input);
-		} catch (error) {
+		const source = await readSource(input).catch((error: unknown) => {
+			if (!(error instanceof UnsupportedInputFormatError)) throw error;
+		});
+		signal?.throwIfAborted();
+		if (!source) return await openLibav();
+
+		const { video, audio } = source;
+		let audioDecodable = false;
+		if (keepAudio === undefined) {
 			if (
-				error instanceof TranscodeError &&
-				(error.code === 'container_unsupported' ||
-					error.code === 'codec_unsupported')
-			) {
-				return await openLibavSource(file, controls);
+				(await video.getCodec()) === null ||
+				(audio && (await audio.getCodec()) === null)
+			)
+				return await openLibav();
+		} else {
+			if (!(await canDecode(video))) return await openLibav();
+			if (keepAudio && audio) {
+				audioDecodable = await canDecode(audio);
+				if (!audioDecodable) {
+					const libav = await openLibav().catch(() => signal?.throwIfAborted());
+					// Mediabunny can still produce an MP4 if neither engine can decode the audio.
+					if (libav?.audioDecodable) return libav;
+				}
 			}
-			throw error;
-		}
-		controls.check();
-		if (!(await prepareVideo(source.video)))
-			return await openLibavSource(file, controls);
-		if (
-			options.keepAudio !== false &&
-			source.audio &&
-			!(await prepareAudio(source.audio))
-		) {
-			const libav = await tryLibavAudio(file, controls);
-			if (libav) return libav;
 		}
 		retained = true;
-		return { ...source, input };
+		return { ...source, input, audioDecodable };
 	} finally {
 		if (!retained) input.dispose();
 	}
@@ -257,7 +232,7 @@ export async function inspectVideo(
 	file: Blob,
 	options: InspectOptions = {}
 ): Promise<VideoSourceInfo> {
-	const source = await selectSource(file, options, createCancellationToken());
+	const source = await selectSource(file, options);
 	if ('input' in source) source.input.dispose();
 	return source.info;
 }
@@ -278,20 +253,6 @@ async function prepareAac(
 	setWorkerUrl('@mediabunny/aac-encoder', aacWorkerUrl);
 	const { registerAacEncoder } = await import('@mediabunny/aac-encoder');
 	registerAacEncoder();
-}
-
-async function audioOptions(
-	plan: EncodePlan,
-	source: BunnySource
-): Promise<ConversionAudioOptions> {
-	if (plan.audioMode === 'none') return { discard: true };
-	if (plan.audioMode === 'copy') return {};
-
-	const { channelCount, sampleRate } = source.info.audio!;
-	const numberOfChannels = Math.min(2, channelCount);
-	if (await source.audio!.canDecode())
-		await prepareAac(plan.audioBitrate, numberOfChannels, sampleRate);
-	return { codec: 'aac', bitrate: plan.audioBitrate, numberOfChannels };
 }
 
 function compositor(
@@ -315,23 +276,15 @@ function compositor(
 	};
 }
 
-type AttemptOptions = {
-	plan: EncodePlan;
-	startUs: number;
-	endUs: number;
-	background: VideoBackground;
-	token: CancellationToken;
-	onProgress: TranscodeOptions['onProgress'];
-	findAudioFallback: () => Promise<LibavSource | undefined>;
-};
-
 async function encodeBunny(
-	file: Blob,
 	source: BunnySource,
 	output: Output,
-	options: AttemptOptions
-): Promise<AttemptResult> {
-	const { plan, startUs, endUs, background, token, onProgress } = options;
+	plan: EncodePlan,
+	startUs: number,
+	endUs: number,
+	{ background = 'black', onProgress }: TranscodeOptions,
+	token: CancellationToken
+) {
 	const { info, timeOrigin, end } = source;
 	const rotated = info.video.rotation % 180 !== 0;
 	const width = rotated ? plan.height : plan.width;
@@ -346,7 +299,6 @@ async function encodeBunny(
 		fit: 'fill',
 		bitrate: plan.videoBitrate,
 		keyFrameInterval: 2,
-		forceTranscode: true,
 		...(plan.fps < info.video.fps * 0.99 ? { frameRate: plan.fps } : {}),
 		...(composite && {
 			// Conversion applies its alpha setting before calling process.
@@ -361,6 +313,15 @@ async function encodeBunny(
 				)
 		})
 	};
+	let audio: ConversionAudioOptions = {};
+	if (plan.audioMode === 'none') audio = { discard: true };
+	if (plan.audioMode === 'encode-aac') {
+		const { channelCount, sampleRate } = info.audio!;
+		const numberOfChannels = Math.min(2, channelCount);
+		if (source.audioDecodable)
+			await prepareAac(plan.audioBitrate, numberOfChannels, sampleRate);
+		audio = { codec: 'aac', bitrate: plan.audioBitrate, numberOfChannels };
+	}
 	const conversion = await Conversion.init({
 		input: source.input,
 		output,
@@ -370,46 +331,37 @@ async function encodeBunny(
 			end: endUs === info.durationUs ? end : timeOrigin + endUs / 1_000_000
 		},
 		video,
-		audio: await audioOptions(plan, source),
+		audio,
 		copy: { boundaryPolicy: 'shrink' },
 		tags: {},
 		showWarnings: false
 	});
-	let stopping: Promise<void> | undefined;
-	token.stop = () => (stopping ??= conversion.cancel());
-	try {
-		throwIfCancelled(token);
-		if (conversion.discardedTracks.some(({ track }) => track.isVideoTrack()))
-			return {
-				fallback: await openLibavSource(file, libavControls(options, token))
-			};
-		const audioDropped =
-			plan.audioMode !== 'none' &&
-			conversion.discardedTracks.some(
-				({ track, reason }) =>
-					track.isAudioTrack() && reason !== 'discarded_by_user'
-			);
-		if (audioDropped) {
-			const fallback = await options.findAudioFallback();
-			if (fallback) return { fallback };
-		}
-		throwIfCancelled(token);
-		conversion.onProgress = (fraction) =>
-			onProgress?.(fraction < 1 ? 'encode' : 'mux', fraction);
-		await conversion.execute();
-		return { audioDropped };
-	} finally {
-		token.stop = undefined;
-		if (stopping) await stopping.catch(() => undefined);
-	}
+	token.stop = () => conversion.cancel();
+	throwIfCancelled(token);
+	if (conversion.discardedTracks.some(({ track }) => track === source.video))
+		throw new TranscodeError(
+			'decode_unsupported',
+			'conversion discarded the video track',
+			info.video.codec
+		);
+	conversion.onProgress = (fraction) =>
+		onProgress?.(fraction < 1 ? 'encode' : 'mux', fraction);
+	await conversion.execute();
+	return (
+		plan.audioMode !== 'none' &&
+		conversion.discardedTracks.some(({ track }) => track === source.audio)
+	);
 }
 
 async function encodeLibav(
 	source: LibavSource,
 	output: Output,
-	options: AttemptOptions
-): Promise<AttemptResult> {
-	const { plan, startUs, endUs, background, token, onProgress } = options;
+	plan: EncodePlan,
+	startUs: number,
+	endUs: number,
+	{ background = 'black', onProgress }: TranscodeOptions,
+	token: CancellationToken
+) {
 	const { info } = source;
 	const video = new VideoSampleSource({
 		codec: 'avc',
@@ -417,10 +369,10 @@ async function encodeLibav(
 		keyFrameInterval: 2
 	});
 	output.addVideoTrack(video, { rotation: info.video.rotation });
-	const keepAudio = plan.audioMode !== 'none' && source.audioDecodable;
-	const audio = keepAudio
-		? new AudioSampleSource({ codec: 'aac', bitrate: plan.audioBitrate })
-		: undefined;
+	const audio =
+		plan.audioMode !== 'none' && source.audioDecodable
+			? new AudioSampleSource({ codec: 'aac', bitrate: plan.audioBitrate })
+			: undefined;
 	if (audio) {
 		const { channelCount, sampleRate } = info.audio!;
 		await prepareAac(plan.audioBitrate, Math.min(2, channelCount), sampleRate);
@@ -439,56 +391,49 @@ async function encodeLibav(
 
 	async function writeVideo(next?: number) {
 		if (!pending) return;
-		const { sample: input, timestamp } = pending;
+		using input = pending.sample;
+		const { timestamp } = pending;
+		pending = undefined;
 		const slot =
 			gridInterval === undefined
 				? timestamp
 				: nearestFrameSlot(previous, timestamp, next, gridInterval, length);
-		try {
-			if (slot === undefined) return;
-			const duration =
-				next === undefined ? interval : (gridInterval ?? next - timestamp);
-			using sample = new VideoSample(composite(input), {
-				timestamp: slot / 1_000_000,
-				duration: Math.min(Math.max(0, duration), length - slot) / 1_000_000
-			});
-			await video.add(sample);
-			written = true;
-			onProgress?.('encode', Math.min(1, timestamp / length));
-		} finally {
-			input.close();
-			previous = timestamp;
-			pending = undefined;
-		}
+		previous = timestamp;
+		if (slot === undefined) return;
+		const duration =
+			next === undefined ? interval : (gridInterval ?? next - timestamp);
+		using sample = new VideoSample(composite(input), {
+			timestamp: slot / 1_000_000,
+			duration: Math.min(Math.max(0, duration), length - slot) / 1_000_000
+		});
+		await video.add(sample);
+		written = true;
+		onProgress?.('encode', Math.min(1, timestamp / length));
 	}
 
-	let stopping: Promise<void> | undefined;
-	token.stop = () => (stopping ??= output.cancel());
+	token.stop = () => output.cancel();
 	try {
 		await output.start();
 		await source.decode({
 			startUs,
 			endUs,
-			keepAudio,
 			signal: token.controller.signal,
-			check: () => throwIfCancelled(token),
 			async video(frame, timestamp) {
 				await writeVideo(timestamp);
-				pending = {
-					sample: new VideoSample(frame.clone(), { rotation: 0, flip: false }),
-					timestamp
-				};
+				pending = { sample: new VideoSample(frame.clone()), timestamp };
 			},
-			async audio(data, numberOfChannels, sampleRate, timestampUs) {
-				using sample = new AudioSample({
-					data,
-					format: 'f32-planar',
-					numberOfChannels,
-					sampleRate,
-					timestamp: timestampUs / 1_000_000
-				});
-				await audio!.add(sample);
-			}
+			audio:
+				audio &&
+				(async (data, numberOfChannels, sampleRate, timestampUs) => {
+					using sample = new AudioSample({
+						data,
+						format: 'f32-planar',
+						numberOfChannels,
+						sampleRate,
+						timestamp: timestampUs / 1_000_000
+					});
+					await audio.add(sample);
+				})
 		});
 		throwIfCancelled(token);
 		await writeVideo();
@@ -500,11 +445,9 @@ async function encodeLibav(
 			);
 		onProgress?.('mux', 1);
 		await output.finalize();
-		return { audioDropped: plan.audioMode !== 'none' && !keepAudio };
+		return plan.audioMode !== 'none' && !audio;
 	} finally {
-		token.stop = undefined;
 		pending?.sample.close();
-		if (stopping) await stopping.catch(() => undefined);
 	}
 }
 
@@ -513,70 +456,68 @@ export async function transcodeVideo(
 	options: TranscodeOptions
 ): Promise<TranscodeResult> {
 	const token = options.cancellation ?? createCancellationToken();
-	const controls = libavControls(options, token);
-	let source: Source | undefined;
+	const check = () => throwIfCancelled(token);
+	const { targetBytes, keepAudio, onProgress } = options;
+	let source: Awaited<ReturnType<typeof selectSource>> | undefined;
 	try {
-		controls.check();
-		source = await selectSource(file, options, token);
+		check();
+		source = await selectSource(
+			file,
+			options,
+			token.controller.signal,
+			keepAudio
+		);
+		check();
+		const { info } = source;
+		const startUs = Math.max(0, options.trimStartUs);
+		const endUs = trimEndUs(options.trimEndUs / 1_000_000, info.durationUs);
+		if (endUs <= startUs)
+			throw new TranscodeError('internal', 'trim range is empty');
+		let plan = planEncode({
+			...info.video,
+			durationUs: endUs - startUs,
+			videoSourceBitrate: info.video.bitrate,
+			targetBytes,
+			audioPresent: Boolean(info.audio),
+			audioSourceBitrate: info.audio?.bitrate,
+			audioCodec: info.audio?.codec,
+			keepAudio
+		});
+		if (!('input' in source) && plan.audioMode === 'copy')
+			plan.audioMode = 'encode-aac';
+		options.onPlan?.(plan);
+
+		const encode =
+			'input' in source
+				? encodeBunny.bind(null, source)
+				: encodeLibav.bind(null, source);
 		let smallest: TranscodeResult | undefined;
-		let attempt = 1;
-		let audioFallback: Promise<LibavSource | undefined> | undefined;
-		let retryBitrate: number | undefined;
-		while (true) {
-			controls.check();
-			const { info } = source;
-			const startUs = Math.max(0, options.trimStartUs);
-			const endUs = trimEndUs(options.trimEndUs / 1_000_000, info.durationUs);
-			if (endUs <= startUs)
-				throw new TranscodeError('internal', 'trim range is empty');
-			const plan = planEncode({
-				...info.video,
-				durationUs: endUs - startUs,
-				videoSourceBitrate: info.video.bitrate,
-				targetBytes: options.targetBytes,
-				audioPresent: Boolean(info.audio),
-				audioSourceBitrate: info.audio?.bitrate,
-				audioCodec: info.audio?.codec,
-				keepAudio: options.keepAudio
-			});
-			if (!('input' in source) && plan.audioMode === 'copy')
-				plan.audioMode = 'encode-aac';
-			if (retryBitrate !== undefined) plan.videoBitrate = retryBitrate;
-			if (attempt === 1) options.onPlan?.(plan);
-			options.onProgress?.('encode', 0);
+		for (let attempt = 1; ; attempt++) {
+			check();
+			onProgress?.('encode', 0);
 
 			const target = new BufferTarget();
 			const output = new Output({
 				format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
 				target
 			});
-			const attemptOptions: AttemptOptions = {
-				plan,
-				startUs,
-				endUs,
-				background: options.background ?? 'black',
-				token,
-				onProgress: options.onProgress,
-				findAudioFallback: () =>
-					(audioFallback ??= tryLibavAudio(file, controls))
-			};
-			let outcome: AttemptResult;
+			let audioDropped: boolean;
 			try {
-				outcome =
-					'input' in source
-						? await encodeBunny(file, source, output, attemptOptions)
-						: await encodeLibav(source, output, attemptOptions);
+				audioDropped = await encode(
+					output,
+					plan,
+					startUs,
+					endUs,
+					options,
+					token
+				);
 			} finally {
+				token.stop = undefined;
+				await token.stopping;
 				if (output.state !== 'finalized' && output.state !== 'canceled')
 					await output.cancel().catch(() => undefined);
 			}
-			controls.check();
-			if ('fallback' in outcome) {
-				if ('input' in source) source.input.dispose();
-				source = outcome.fallback;
-				retryBitrate = undefined;
-				continue;
-			}
+			check();
 			if (!target.buffer)
 				throw new TranscodeError(
 					'internal',
@@ -586,8 +527,8 @@ export async function transcodeVideo(
 			const result: TranscodeResult = {
 				mp4,
 				attempts: attempt,
-				exceededTarget: mp4.length > options.targetBytes,
-				...(outcome.audioDropped
+				exceededTarget: mp4.length > targetBytes,
+				...(audioDropped
 					? {
 							plan: { ...plan, audioMode: 'none', audioBitrate: 0 },
 							audioDropped: true,
@@ -598,16 +539,18 @@ export async function transcodeVideo(
 			if (!result.exceededTarget) return result;
 			if (!smallest || mp4.length < smallest.mp4.length) smallest = result;
 			if (attempt === 3) return { ...smallest, attempts: attempt };
-			retryBitrate = nextAttemptBitrate(
-				plan.videoBitrate,
-				mp4.length,
-				options.targetBytes
-			);
-			attempt++;
+			plan = {
+				...plan,
+				videoBitrate: nextAttemptBitrate(
+					plan.videoBitrate,
+					mp4.length,
+					targetBytes
+				)
+			};
 		}
 	} catch (error) {
 		if (error instanceof ConversionCanceledError) token.controller.abort();
-		controls.check();
+		check();
 		throw error;
 	} finally {
 		if (source && 'input' in source) source.input.dispose();

@@ -31,33 +31,19 @@ describe('video worker protocol', () => {
 		{ trimEndUs: 5, ok: false },
 		{ trimEndUs: 15, ok: true }
 	])('validates encode requests ending at $trimEndUs', ({ trimEndUs, ok }) => {
-		// Node does not expose File in every supported version.
-		const previous = globalThis.File;
-		class TestFile {}
-		Object.defineProperty(globalThis, 'File', {
-			value: TestFile,
-			configurable: true
-		});
-		try {
-			expect(
-				validateVideoWorkerRequest({
-					type: 'encode',
-					requestId: 1,
-					file: new TestFile(),
-					targetBytes: 10,
-					trimStartUs: 10,
-					trimEndUs,
-					keepAudio: true
-				})
-			).toMatchObject(
-				ok ? { ok } : { ok, response: { error: { code: 'invalid_request' } } }
-			);
-		} finally {
-			Object.defineProperty(globalThis, 'File', {
-				value: previous,
-				configurable: true
-			});
-		}
+		expect(
+			validateVideoWorkerRequest({
+				type: 'encode',
+				requestId: 1,
+				file: new File([], 'video.mov'),
+				targetBytes: 10,
+				trimStartUs: 10,
+				trimEndUs,
+				keepAudio: true
+			})
+		).toMatchObject(
+			ok ? { ok } : { ok, response: { error: { code: 'invalid_request' } } }
+		);
 	});
 });
 

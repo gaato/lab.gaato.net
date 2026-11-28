@@ -98,10 +98,6 @@ function requestIdFrom(value: unknown): string | number {
 	return 'unknown';
 }
 
-function isFile(value: unknown): value is File {
-	return typeof File !== 'undefined' && value instanceof File;
-}
-
 export function validateVideoWorkerRequest(
 	value: unknown
 ):
@@ -112,7 +108,12 @@ export function validateVideoWorkerRequest(
 		return invalid(requestId);
 	if (value.type === 'cancel')
 		return { ok: true, request: { type: 'cancel', requestId } };
-	if (!('file' in value) || !isFile(value.file)) return invalid(requestId);
+	if (
+		!('file' in value) ||
+		typeof File === 'undefined' ||
+		!(value.file instanceof File)
+	)
+		return invalid(requestId);
 	const engine = 'engine' in value ? value.engine : undefined;
 	if (engine !== undefined && engine !== 'libav') return invalid(requestId);
 	const keepAudio = 'keepAudio' in value ? value.keepAudio : undefined;

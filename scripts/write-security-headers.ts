@@ -77,6 +77,10 @@ const headers = [
 	`  Content-Security-Policy: ${contentSecurityPolicy}`,
 	'  Referrer-Policy: strict-origin-when-cross-origin',
 	'  X-Content-Type-Options: nosniff',
+	// The libav.js file names carry the libav.js version and the build's
+	// variant name, which vendor/libav/Containerfile bumps on every change.
+	'/vendor/libav/*',
+	'  Cache-Control: public, max-age=31536000, immutable',
 	''
 ].join('\n');
 
