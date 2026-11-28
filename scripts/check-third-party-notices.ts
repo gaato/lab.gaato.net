@@ -117,9 +117,11 @@ const ffmpeg = notices.slice(
 	notices.indexOf('\nFFmpeg (bundled in the Mediabunny audio extensions)\n')
 );
 if (
-	!ffmpeg.includes(
-		'https://github.com/FFmpeg/FFmpeg/tree/60a2818f76dcd1fee3155b1791304af104a0fc1b'
-	)
+	!ffmpeg
+		.split('\n')
+		.includes(
+			'https://github.com/FFmpeg/FFmpeg/tree/60a2818f76dcd1fee3155b1791304af104a0fc1b'
+		)
 ) {
 	failures.push('FFmpeg source URL is missing from the notice file');
 }
