@@ -31,7 +31,7 @@ const GOOD_BITS_PER_PIXEL_FRAME = 0.07;
 const MIN_BITS_PER_PIXEL_FRAME = 0.04;
 const MIN_VIDEO_BITRATE = 32_000;
 
-function even(value: number): number {
+export function even(value: number): number {
 	return Math.max(2, Math.floor(value / 2) * 2);
 }
 

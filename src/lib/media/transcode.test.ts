@@ -124,4 +124,16 @@ describe('libav inspection fallback', () => {
 		expect(info.video).toMatchObject({ codec: 'hevc', rotation: 270 });
 		expect(info.video.fps).toBeCloseTo(30);
 	});
+
+	it('reports square-pixel display dimensions for anamorphic MPEG-2', async () => {
+		const info = await inspectVideo(await fixture('mpeg2-anamorphic.ts'), {
+			engine: 'libav',
+			libavBase
+		});
+		expect(info.video).toMatchObject({
+			codec: 'mpeg2video',
+			width: 112,
+			height: 64
+		});
+	});
 });

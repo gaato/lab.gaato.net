@@ -7,6 +7,7 @@ import type {
 	Stream
 } from './libav';
 import { videoDecoderConfig } from './libav-webcodecs';
+import { even } from './plan';
 import {
 	TranscodeError,
 	type VideoSourceInfo,
@@ -158,6 +159,21 @@ function bitrate(libav: Libav, params: CodecParameters) {
 	);
 }
 
+async function sampleAspectRatio(libav: Libav, codecpar: number) {
+	// This build exposes SAR on the codec context copied from codec parameters.
+	const ctx = await libav.avcodec_alloc_context3(0);
+	if (!ctx) return 1;
+	try {
+		if ((await libav.avcodec_parameters_to_context(ctx, codecpar)) < 0)
+			return 1;
+		const num = await libav.AVCodecContext_sample_aspect_ratio_num(ctx);
+		const den = await libav.AVCodecContext_sample_aspect_ratio_den(ctx);
+		return num > 0 && den > 0 ? num / den : 1;
+	} finally {
+		await libav.avcodec_free_context_js(ctx);
+	}
+}
+
 export async function openLibavSource(
 	file: Blob,
 	{
@@ -184,7 +200,7 @@ export async function openLibavSource(
 				(await libav.AVPixFmtDescriptor_flags(descriptor)) & avPixelFormatAlpha
 			);
 			const depth = descriptor
-				? await libav.AVPixFmtDescriptor_comp_depth(params.format, 0)
+				? await libav.AVPixFmtDescriptor_comp_depth(descriptor, 0)
 				: 8;
 			// Stream frame-rate fields are not exported by this build. Sample initial packets.
 			const times: { pts: number; duration: number }[] = [];
@@ -252,12 +268,13 @@ export async function openLibavSource(
 					codec
 				);
 
+			const sar = await sampleAspectRatio(libav, video.codecpar);
 			const info: VideoSourceInfo = {
 				durationUs: Math.round(durationUs),
 				video: {
 					codec,
-					width,
-					height,
+					width: sar > 1 ? even(width * sar) : width,
+					height: sar < 1 ? even(height / sar) : height,
 					rotation: rotation(params),
 					fps,
 					hasAlpha,
@@ -273,9 +290,10 @@ export async function openLibavSource(
 					sampleRate: params.sample_rate ?? 0,
 					bitrate: bitrate(libav, params)
 				};
-				audioDecodable = Boolean(
-					await libav.avcodec_find_decoder(audio.codec_id)
-				);
+				audioDecodable =
+					params.format !== libav.AV_SAMPLE_FMT_DBL &&
+					params.format !== libav.AV_SAMPLE_FMT_DBLP &&
+					Boolean(await libav.avcodec_find_decoder(audio.codec_id));
 			}
 			return {
 				info,
@@ -500,12 +518,19 @@ async function softwareVideoDecoder(
 	};
 }
 
+export class LibavAudioDecodeError extends Error {
+	constructor() {
+		super('libav could not copy decoded audio samples');
+	}
+}
+
 export function toPlanarFloat(
 	data: Frame['data'],
 	sourceChannels: number,
 	start: number,
 	end: number
 ): Float32Array<ArrayBuffer> {
+	if (data === null) throw new LibavAudioDecodeError();
 	const channels = Math.min(2, sourceChannels);
 	const samples = end - start;
 	const result = new Float32Array(samples * channels);
@@ -530,6 +555,7 @@ async function decodeRange(
 	{ fmt, packet, video, audio: audioTrack }: Demuxer,
 	probe: {
 		info: VideoSourceInfo;
+		audioDecodable: boolean;
 		decoderConfig?: VideoDecoderConfig;
 		originUs: number;
 		frameIntervalUs: number;
@@ -539,7 +565,7 @@ async function decodeRange(
 ) {
 	const { info, originUs } = probe;
 	const { signal } = range;
-	const audio = range.audio && audioTrack;
+	const audio = probe.audioDecodable && range.audio ? audioTrack : undefined;
 	const start = originUs + range.startUs;
 	const end = originUs + range.endUs;
 	const read = () =>

@@ -16,6 +16,6 @@
 		"node_modules",
 		"src/service-worker",
 		"src/service-worker.*",
-		"src/lib/media/fixtures/mpeg2-mp2.ts"
+		"src/lib/media/fixtures/mpeg2-*.ts"
 	]
 }

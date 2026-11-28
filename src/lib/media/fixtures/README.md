@@ -15,11 +15,14 @@ ffmpeg -f lavfi -i "testsrc2=size=320x240:rate=30:duration=2.5" -vf "settb=1/900
 ```
 
 The libav fallback fixtures cover QuickTime Animation with alpha, Ut Video
-with PCM in AVI, MPEG-TS with a nonzero clock origin, and H.264 with ALAC.
+with 16-bit and double-precision PCM in AVI, MPEG-TS with a nonzero clock
+origin, anamorphic MPEG-2 with 32:27 SAR and 16:9 DAR, and H.264 with ALAC.
 
 ```sh
 ffmpeg -f lavfi -i "testsrc2=size=96x64:rate=10:duration=1,format=argb,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,48),255,64)'" -c:v qtrle qtrle-argb.mov
 ffmpeg -f lavfi -i testsrc2=size=96x64:rate=10:duration=1 -f lavfi -i sine=d=1:r=22050 -c:v utvideo -c:a pcm_s16le utvideo-pcm.avi
+ffmpeg -f lavfi -i testsrc2=size=96x64:rate=10:duration=0.4 -f lavfi -i sine=d=0.4:r=22050 -c:v utvideo -c:a pcm_f64le utvideo-f64.avi
 ffmpeg -f lavfi -i testsrc2=size=96x64:rate=25:duration=1 -f lavfi -i sine=d=1:r=48000 -c:v mpeg2video -b:v 200k -c:a mp2 -b:a 64k mpeg2-mp2.ts
+ffmpeg -f lavfi -i testsrc2=size=96x64:rate=25:duration=1 -vf setsar=32/27 -c:v mpeg2video -b:v 200k -aspect 16:9 -an mpeg2-anamorphic.ts
 ffmpeg -f lavfi -i testsrc2=size=96x64:rate=10:duration=1 -f lavfi -i sine=d=1:r=44100 -c:v libx264 -b:v 100k -c:a alac h264-alac.mov
 ```

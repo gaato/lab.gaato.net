@@ -4,7 +4,7 @@ coverage
 node_modules
 .pa11yci
 LICENSE
-# MPEG-TS video fixture.
-src/lib/media/fixtures/mpeg2-mp2.ts
+# MPEG-TS video fixtures use the same extension as TypeScript.
+src/lib/media/fixtures/mpeg2-*.ts
 # Built by `bun run build:libav`; see vendor/libav/Containerfile.
 static/vendor/libav

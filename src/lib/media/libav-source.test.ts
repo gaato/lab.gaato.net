@@ -2,7 +2,12 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { openLibavSource, toPlanarFloat } from './libav-source';
+import type { Libav, LibavFrontend } from './libav';
+import {
+	LibavAudioDecodeError,
+	openLibavSource,
+	toPlanarFloat
+} from './libav-source';
 import { videoDecoderConfig } from './libav-webcodecs';
 import { TranscodeError } from './video-worker';
 import { nearestFrameSlot } from './timing';
@@ -74,6 +79,58 @@ describe('toPlanarFloat', () => {
 			Array.from(toPlanarFloat([Float64Array.of(0.125, -0.25)], 1, 0, 2))
 		).toEqual([0.125, -0.25]);
 	});
+
+	it('reports null frame data as an audio decode failure', () => {
+		expect(() => toPlanarFloat(null, 1, 0, 1)).toThrow(LibavAudioDecodeError);
+	});
+});
+
+it('reads component depth using the pixel format descriptor', async () => {
+	const url = libavBase + 'libav-6.11.9.0.2-lab1.mjs';
+	const { default: frontend } = (await import(/* @vite-ignore */ url)) as {
+		default: LibavFrontend;
+	};
+	const create = frontend.LibAV;
+	let libav: Libav | undefined;
+	let descriptor = 0;
+	try {
+		vi.spyOn(frontend, 'LibAV').mockImplementationOnce(async (options) => {
+			libav = await create(options);
+			const lookup = libav.av_pix_fmt_desc_get;
+			vi.spyOn(libav, 'av_pix_fmt_desc_get').mockImplementation(
+				async (format) => {
+					descriptor = await lookup(format);
+					return descriptor;
+				}
+			);
+			vi.spyOn(libav, 'AVPixFmtDescriptor_comp_depth');
+			return libav;
+		});
+		await openLibavSource(await fixture('mpeg2-mp2.ts'), {}, libavBase);
+		expect(descriptor).toBeGreaterThan(0);
+		expect(libav?.AVPixFmtDescriptor_comp_depth).toHaveBeenCalledWith(
+			descriptor,
+			0
+		);
+	} finally {
+		vi.restoreAllMocks();
+	}
+});
+
+it('reports double-precision PCM as undecodable and still decodes video', async () => {
+	const source = await openLibavSource(
+		await fixture('utvideo-f64.avi'),
+		{},
+		libavBase
+	);
+	expect(source.info.audio?.codec).toBe('pcm_f64le');
+	expect(source.audioDecodable).toBe(false);
+	stubFrames();
+	const video = vi.fn();
+	const audio = vi.fn();
+	await source.decode({ startUs: 0, endUs: 400_000, video, audio });
+	expect(video).toHaveBeenCalledTimes(4);
+	expect(audio).not.toHaveBeenCalled();
 });
 
 it('rebases and trims MPEG-TS after a seek without losing the preceding keyframe', async () => {

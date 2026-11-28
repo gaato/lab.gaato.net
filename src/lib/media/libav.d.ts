@@ -51,7 +51,7 @@ type AudioPlane =
 	| Float64Array;
 
 export interface Frame {
-	data: AudioPlane | AudioPlane[];
+	data: AudioPlane | AudioPlane[] | null;
 	layout?: PlaneLayout[];
 	pts?: number;
 	ptshi?: number;
@@ -66,6 +66,8 @@ export interface Libav {
 	AVMEDIA_TYPE_VIDEO: number;
 	AVMEDIA_TYPE_AUDIO: number;
 	AV_PIX_FMT_RGBA: number;
+	AV_SAMPLE_FMT_DBL: number;
+	AV_SAMPLE_FMT_DBLP: number;
 	AVERROR_EOF: number;
 	EAGAIN: number;
 	i64tof64(lo: number, hi: number): number;
@@ -91,6 +93,11 @@ export interface Libav {
 		options: { limit: number }
 	): Promise<[number, Record<number, Packet[]>]>;
 	ff_copyout_codecpar(codecpar: number): Promise<CodecParameters>;
+	avcodec_alloc_context3(codec: number): Promise<number>;
+	avcodec_parameters_to_context(ctx: number, codecpar: number): Promise<number>;
+	AVCodecContext_sample_aspect_ratio_num(ctx: number): Promise<number>;
+	AVCodecContext_sample_aspect_ratio_den(ctx: number): Promise<number>;
+	avcodec_free_context_js(ctx: number): Promise<void>;
 	avcodec_get_name(codec: number): Promise<string>;
 	avcodec_find_decoder(codec: number): Promise<number>;
 	av_pix_fmt_desc_get(format: number): Promise<number>;

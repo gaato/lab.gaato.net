@@ -24,7 +24,11 @@ import aacWorkerUrl from '../../../node_modules/@mediabunny/aac-encoder/dist/bun
 import ac3WorkerUrl from '../../../node_modules/@mediabunny/ac3/dist/bundles/mediabunny-ac3.worker.js?url&no-inline';
 import mediabunnyWorkerUrl from '../../../node_modules/mediabunny/dist/bundles/mediabunny.worker.js?url&no-inline';
 import turboresWorkerUrl from '../../../node_modules/turbores/dist/turbores.worker.js?url&no-inline';
-import { openLibavSource, type LibavSource } from './libav-source';
+import {
+	LibavAudioDecodeError,
+	openLibavSource,
+	type LibavSource
+} from './libav-source';
 import { nextAttemptBitrate, planEncode, type EncodePlan } from './plan';
 import { nearestFrameSlot, trimEndUs } from './timing';
 import {
@@ -487,12 +491,8 @@ export async function transcodeVideo(
 			plan.audioMode = 'encode-aac';
 		options.onPlan?.(plan);
 
-		const encode =
-			'input' in source
-				? encodeBunny.bind(null, source)
-				: encodeLibav.bind(null, source);
 		let smallest: TranscodeResult | undefined;
-		for (let attempt = 1; ; attempt++) {
+		for (let attempt = 1; ;) {
 			check();
 			onProgress?.('encode', 0);
 
@@ -503,6 +503,10 @@ export async function transcodeVideo(
 			});
 			let audioDropped: boolean;
 			try {
+				const encode =
+					'input' in source
+						? encodeBunny.bind(null, source)
+						: encodeLibav.bind(null, source);
 				audioDropped = await encode(
 					output,
 					plan,
@@ -511,6 +515,16 @@ export async function transcodeVideo(
 					options,
 					token
 				);
+			} catch (error) {
+				if (
+					!(error instanceof LibavAudioDecodeError) ||
+					'input' in source ||
+					!source.audioDecodable
+				)
+					throw error;
+				// A started MP4 output already has its audio track. Retry with a fresh output.
+				source = { ...source, audioDecodable: false };
+				continue;
 			} finally {
 				token.stop = undefined;
 				await token.stopping;
@@ -547,6 +561,7 @@ export async function transcodeVideo(
 					targetBytes
 				)
 			};
+			attempt++;
 		}
 	} catch (error) {
 		if (error instanceof ConversionCanceledError) token.controller.abort();
