@@ -61,9 +61,9 @@
 		"#lib/*": "./src/lib/*"
 	},
 	"dependencies": {
-		"@mediabunny/aac-encoder": "1.66.5",
-		"@mediabunny/ac3": "1.66.5",
-		"@mediabunny/prores": "1.66.5",
-		"mediabunny": "1.66.5"
+		"@mediabunny/aac-encoder": "1.66.8",
+		"@mediabunny/ac3": "1.66.8",
+		"@mediabunny/prores": "1.66.8",
+		"mediabunny": "1.66.8"
 	}
 }
